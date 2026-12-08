@@ -1,0 +1,47 @@
+# Demo Bank: Social Care Agent (MVP)
+
+Agentic automation for a bank's social media care team. Incoming posts (English, Urdu and Roman Urdu) go through:
+
+1. **PII scan.** Deterministic regex checks for card numbers, CNIC, IBAN and phone numbers. Matches are redacted before any LLM call.
+2. **Triage agent.** Classifies intent, category, sentiment, urgency, language, risk flags and an autonomy tier (T0–T3 or IGNORE).
+3. **Responder agent.** Drafts a public reply and a private DM in the customer's language, grounded only on the knowledge base.
+4. **Compliance guard.** Checks the public reply against the bank's hard rules and rewrites it if it fails.
+5. **Router.** Applies deterministic policy on top of the model's tier: risk flags force T3, high-reach authors force T2 or higher, and exposed PII hides the post.
+6. **Actions.** T0/T1 replies are sent automatically. T2 goes to the approval queue. T3 is escalated with a brief. Tickets are created in a mock CRM.
+
+Every step is written to an audit trace shown in the dashboard.
+
+> Demo Bank is fictional. The knowledge base (`app/kb.py`) and the replay posts (`data/replay_posts.json`) are invented.
+
+## Run
+
+```bash
+pip install -r requirements.txt
+ant auth login            # or: export ANTHROPIC_API_KEY=...
+uvicorn app.main:app --port 8000
+# open http://localhost:8000
+```
+
+- **Offline UI test without Claude:** `MOCK_MODE=1 uvicorn app.main:app --port 8000`. This uses keyword rules and canned replies. Use it only to test the UI, not for the demo.
+- **Model:** `CLAUDE_MODEL` (default `claude-opus-5-5`). Server-side refusal fallback is enabled.
+
+## Demo script
+
+1. **Replay last 30 days.** 24 realistic posts stream in. Point to the KPIs and the insights panel.
+2. Open a **T0** item (branch hours, IBFT fees): the reply was sent automatically, with the knowledge-base facts it used.
+3. Open the **ATM post with a card number**: the PII was detected, the post hidden, a safe reply sent and a ticket created.
+4. Open a **T2** item (double charge, influencer): edit the suggested reply and click **Approve & send**.
+5. Open a **T3** item (fraud victim, bereavement, legal threat, fake "support" account): the agent did not reply and wrote an escalation brief instead.
+6. **Live test:** type a post (or use the example chips) in Urdu or Roman Urdu and watch it go through the pipeline.
+
+## Optional: live Facebook Page loop
+
+1. Create a Meta app (development mode) and a test Page you admin. Add the Webhooks and Pages products.
+2. Get a Page access token with `pages_manage_engagement`, `pages_read_user_content`, `pages_read_engagement` and `pages_manage_metadata`.
+3. Expose the server over HTTPS (e.g. `cloudflared tunnel --url http://localhost:8000`) and set the callback URL to `https://<host>/webhook/meta` with verify token `META_VERIFY_TOKEN`.
+4. Subscribe the Page to the `feed` field. Set `META_PAGE_ID`, `META_PAGE_ACCESS_TOKEN` and `META_AUTO_POST=1`.
+5. Comment on the test Page from a phone: the reply is posted (and the comment hidden if it contains PII).
+
+## Not production-ready (by design)
+
+The store is in memory only. There is no auth on the dashboard, no webhook signature check (`X-Hub-Signature-256`), and the CRM is a mock. These are pilot items.
