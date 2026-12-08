@@ -50,18 +50,35 @@ def _log(item: dict):
     return log
 
 
-async def _publish(item: dict, reply: str):
-    """Post the reply (and hide the post if needed) on the live channel, if this item came from one."""
+def _live(item: dict) -> bool:
+    return bool(item["live"] and item["external_id"] and meta.enabled() and meta.AUTO_POST)
+
+
+async def _hide_if_flagged(item: dict):
+    """Hide a post that exposes sensitive data or comes from a scam account.
+
+    This is protective, not a reply, so it happens at every tier: a T3 impersonation
+    post must not stay visible while it waits for a person.
+    """
     draft = (item["result"] or {}).get("draft") or {}
-    if item["live"] and item["external_id"] and meta.enabled() and meta.AUTO_POST:
-        if draft.get("hide_original_post"):
-            await meta.hide(item["external_id"])
-            item["hidden"] = True
+    if item["hidden"] or not draft.get("hide_original_post"):
+        return
+    if _live(item):
+        await meta.hide(item["external_id"])
+        _log(item)("hide", "Post hidden on Facebook Page")
+    else:
+        _log(item)("hide", "Post hidden (simulated)")
+    item["hidden"] = True
+
+
+async def _publish(item: dict, reply: str):
+    """Post the reply on the live channel, if this item came from one."""
+    await _hide_if_flagged(item)
+    if _live(item):
         if reply:
             await meta.reply(item["external_id"], reply)
         _log(item)("publish", "Posted to Facebook Page")
     else:
-        item["hidden"] = bool(draft.get("hide_original_post"))
         _log(item)("publish", "Simulated post (replay / no live channel)")
     item["sent_reply"] = reply
 
@@ -88,6 +105,12 @@ async def process(item: dict):
         TICKETS.append(ticket)
         item["ticket"] = ticket["id"]
         log("crm", f"Ticket {ticket['id']} created")
+
+    if tier != "IGNORE":
+        try:
+            await _hide_if_flagged(item)
+        except Exception as e:  # noqa: BLE001 - a failed hide must not stop routing
+            log("hide", f"Hide failed: {type(e).__name__}: {e}. A person must hide it.")
 
     if tier == "IGNORE":
         item["status"] = "ignored"

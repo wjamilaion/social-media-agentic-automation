@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "demo-bank",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": ["-c", "set -a; [ -f .env ] && . ./.env; MAIN_ENV=\"$(git rev-parse --path-format=absolute --git-common-dir)/../.env\"; [ -f \"$MAIN_ENV\" ] && . \"$MAIN_ENV\"; set +a; exec .venv/bin/uvicorn app.main:app --port 8000"],
+      "port": 8000
+    }
+  ]
+}

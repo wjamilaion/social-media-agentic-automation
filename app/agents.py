@@ -75,20 +75,30 @@ class ComplianceResult(BaseModel):
 # Deterministic PII scan (runs before any LLM call)
 # --------------------------------------------------------------------------- #
 _PII_PATTERNS = {
-    "card_number": re.compile(r"\b(?:\d[ -]?){13,19}\b"),
+    "card_number": re.compile(r"\b\d(?:[ -]?\d){12,18}\b"),
     "cnic": re.compile(r"\b\d{5}-?\d{7}-?\d\b"),
     "iban": re.compile(r"\bPK\d{2}[A-Z]{4}\d{16}\b", re.I),
     "phone": re.compile(r"(?:\+92|0)3\d{2}[- ]?\d{7}\b"),
 }
 
 
+def _is_match(name: str, value: str) -> bool:
+    # A CNIC (13 digits, optionally 5-7-1 dashed) also fits the loose card pattern;
+    # report it only as a CNIC. No Luhn check: a mistyped card number must still be caught.
+    if name == "card_number" and _PII_PATTERNS["cnic"].fullmatch(value.strip(" -")):
+        return False
+    return True
+
+
 def scan_pii(text: str) -> list[str]:
-    return [name for name, pat in _PII_PATTERNS.items() if pat.search(text)]
+    return [name for name, pat in _PII_PATTERNS.items()
+            if any(_is_match(name, m.group()) for m in pat.finditer(text))]
 
 
 def redact(text: str) -> str:
     for name, pat in _PII_PATTERNS.items():
-        text = pat.sub(f"[{name.upper()} REDACTED]", text)
+        label = f"[{name.upper()} REDACTED]"
+        text = pat.sub(lambda m, n=name, l=label: l if _is_match(n, m.group()) else m.group(), text)
     return text
 
 
@@ -115,6 +125,9 @@ Tier guidance:
   threat, journalist/media, discrimination, staff misconduct, impersonation of Demo Bank, viral risk.
 - IGNORE: spam unrelated to Demo Bank.
 A post from an account pretending to be Demo Bank support is intent=impersonation, tier T3.
+A customer asking whether an SMS, call, link or message is genuine, who has NOT shared details or lost money,
+is intent=scam_check, tier T1: a fast "do not click / Demo Bank never asks for OTP" warning protects them best.
+If they already shared a PIN/OTP/card details or lost money, it is intent=fraud_report, tier T3.
 Use risk_flags=["none"] when nothing applies."""
 
 RESPONDER_INSTRUCTIONS = """Role: RESPONDER AGENT. Draft Demo Bank's response to the post below, following the policy exactly.
@@ -191,7 +204,14 @@ def route(post: dict, triage: Triage, compliance: Optional[ComplianceResult]) ->
 
     if tier == "IGNORE":
         return tier, ["Spam / unrelated"]
-    if set(triage.risk_flags) & _T3_FLAGS:
+    t3_flags = set(triage.risk_flags) & _T3_FLAGS
+    if triage.intent == "scam_check" and t3_flags == {"fraud"}:
+        # Asking "is this SMS real?" is not a fraud victim: a fast warning beats a queue.
+        # Any other T3 flag (vulnerable customer, impersonation account, ...) still escalates.
+        if _ORDER[tier] <= _ORDER["T1"]:
+            reasons.append("Scam check with no reported loss: safety warning sent automatically")
+        t3_flags = set()
+    if t3_flags:
         bump("T3", "Risk flag requires human ownership")
     if post.get("followers", 0) >= HIGH_REACH_FOLLOWERS:
         bump("T2", f"High-reach author (>= {HIGH_REACH_FOLLOWERS:,} followers)")
