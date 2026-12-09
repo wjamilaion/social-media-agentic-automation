@@ -155,6 +155,8 @@ def _post_block(post: dict, triage: Optional[Triage] = None) -> str:
         f"Author: {post['author']} (followers: {post.get('followers', 0)})",
         f"Post text (sensitive numbers redacted by the system): {redact(post['text'])}",
     ]
+    if post.get("in_reply_to"):
+        lines.insert(2, f"This is a comment under the bank's own post, which said: {redact(post['in_reply_to'])}")
     if post.get("pii_found"):
         lines.append(f"System PII scan found in the ORIGINAL post: {', '.join(post['pii_found'])}")
     if triage:

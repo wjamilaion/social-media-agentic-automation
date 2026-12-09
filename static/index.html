@@ -83,6 +83,7 @@
   <div><h1>Demo Bank · Social Care Agent</h1><div class="sub">Agentic monitoring, triage, response &amp; escalation · MVP</div></div>
   <div class="sp"></div>
   <span id="mode" class="badge">…</span>
+  <button class="btn" id="pullBtn" style="display:none" onclick="pullReal()" title="Read-only: replies are drafted, never posted">⇣ Pull real posts</button>
   <button class="btn" onclick="replay()">▶ Replay last 30 days</button>
   <button class="btn ghost" onclick="resetAll()">Reset</button>
 </header>
@@ -126,7 +127,7 @@
 </main>
 
 <script>
-const PLAT = {x:"𝕏 X", facebook:"Facebook", instagram:"Instagram", google_review:"Google review", app_store:"App Store"};
+const PLAT = {x:"𝕏 X", facebook:"Facebook", instagram:"Instagram", linkedin:"LinkedIn", google_review:"Google review", app_store:"App Store"};
 const STATUS = {processing:"Processing", auto_sent:"Auto-replied", sent:"Sent", awaiting_approval:"Needs approval",
   escalated:"Escalated", needs_human:"Needs human", ignored:"Ignored", dismissed:"Dismissed"};
 const EXAMPLES = [
@@ -174,6 +175,7 @@ function renderDetail(){
   const i = items.find(x => x.id === sel); if (!i) return;
   const r = i.result, tr = r?.triage, d = r?.draft, c = r?.compliance;
   let h = `<div class="post"><div class="meta">${PLAT[i.platform]||i.platform} · <b>${esc(i.author)}</b> · ${i.followers.toLocaleString()} followers ${i.live?"· 🔴 LIVE":""}
+    ${i.source==="socialcrawl"?`· real post (read-only)${/^https?:\/\//.test(i.source_url||"")?` · <a href="${esc(i.source_url)}" target="_blank" rel="noopener">open</a>`:""}`:""}
     ${i.hidden?'<span class="hidden-flag"> · post hidden</span>':""}</div><div dir="auto">${esc(i.text)}</div></div>`;
   if (i.status === "processing") h += `<p class="note"><span class="spin"></span> Agents working…</p>`;
   if (i.error) h += `<div class="guard fail sec">⚠ ${esc(i.error)}</div>`;
@@ -234,6 +236,13 @@ function renderTickets(t){
 }
 
 async function replay(){ await api("/api/replay", {method:"POST"}); refresh(); }
+async function pullReal(){
+  const b = $("pullBtn"); b.disabled = true; b.textContent = "Pulling…";
+  try {
+    const r = await fetch("/api/ingest/socialcrawl", {method:"POST"}).then(x => x.json());
+    alert(r.detail ? `Pull failed: ${r.detail}` : `${r.queued} new real posts queued.\n\n${(r.notes||[]).join("\n")}`);
+  } finally { b.disabled = false; b.textContent = "⇣ Pull real posts"; refresh(); }
+}
 async function resetAll(){ await api("/api/reset", {method:"POST"}); sel=null; editing={}; $("detail").innerHTML='<div class="empty">Select a post to see what the agents did.</div>'; refresh(); }
 async function simulate(){
   const text = $("simText").value.trim(); if (!text) return;
@@ -251,6 +260,10 @@ $("examples").innerHTML = EXAMPLES.map((e,k)=>`<span onclick="$('simText').value
 api("/api/status").then(s => {
   $("mode").textContent = s.mock_mode ? "OFFLINE MOCK (no Claude)" : `Claude · ${s.model}` + (s.meta_live ? " · FB live" : "");
   if (s.mock_mode) $("mode").classList.add("warn");
+  if (s.socialcrawl && Object.keys(s.socialcrawl_sources||{}).length){
+    $("pullBtn").style.display = "";
+    $("pullBtn").title = "Read-only via SocialCrawl: " + Object.entries(s.socialcrawl_sources).map(([k,v])=>`${k}: ${v}`).join(", ") + ". Replies are drafted, never posted.";
+  }
 });
 refresh(); setInterval(refresh, 1500);
 </script>

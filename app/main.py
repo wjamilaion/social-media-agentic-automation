@@ -16,7 +16,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from . import agents, meta
+from . import agents, meta, socialcrawl
 
 ROOT = Path(__file__).resolve().parent.parent
 app = FastAPI(title="Demo Bank Social Care Agent")
@@ -39,6 +39,9 @@ def _new_item(post: dict) -> dict:
         "external_id": post.get("external_id"), "live": post.get("live", False),
         "trace": [], "result": None, "handled_at": None, "ticket": None, "error": None,
         "sent_reply": None, "hidden": False,
+        # set for posts pulled from a read-only source (SocialCrawl): nothing is posted back
+        "source": post.get("source"), "source_url": post.get("source_url"),
+        "in_reply_to": post.get("in_reply_to"),
     }
     ITEMS[item_id] = item
     return item
@@ -63,6 +66,9 @@ async def _hide_if_flagged(item: dict):
     draft = (item["result"] or {}).get("draft") or {}
     if item["hidden"] or not draft.get("hide_original_post"):
         return
+    if item.get("source") == "socialcrawl":
+        _log(item)("hide", "Should be hidden, but this is a read-only source: a person must hide it on the platform")
+        return
     if _live(item):
         await meta.hide(item["external_id"])
         _log(item)("hide", "Post hidden on Facebook Page")
@@ -78,6 +84,8 @@ async def _publish(item: dict, reply: str):
         if reply:
             await meta.reply(item["external_id"], reply)
         _log(item)("publish", "Posted to Facebook Page")
+    elif item.get("source") == "socialcrawl":
+        _log(item)("publish", "Not posted: read-only source (SocialCrawl). Reply is drafted only")
     else:
         _log(item)("publish", "Simulated post (replay / no live channel)")
     item["sent_reply"] = reply
@@ -85,7 +93,7 @@ async def _publish(item: dict, reply: str):
 
 async def process(item: dict):
     log = _log(item)
-    post = {k: item[k] for k in ("platform", "author", "followers", "text")}
+    post = {k: item[k] for k in ("platform", "author", "followers", "text", "in_reply_to")}
     try:
         result = await agents.run_pipeline_limited(post, log)
     except Exception as e:  # noqa: BLE001 - any failure goes to a human
@@ -144,7 +152,19 @@ def index():
 @app.get("/api/status")
 def status():
     return {"model": agents.MODEL, "mock_mode": agents.MOCK_MODE,
-            "meta_live": meta.enabled(), "meta_auto_post": meta.AUTO_POST}
+            "meta_live": meta.enabled(), "meta_auto_post": meta.AUTO_POST,
+            "socialcrawl": socialcrawl.enabled(), "socialcrawl_sources": socialcrawl.configured_sources()}
+
+
+@app.post("/api/ingest/socialcrawl")
+async def ingest_socialcrawl(bg: BackgroundTasks, platforms: Optional[str] = None):
+    """Pull new real public posts/comments (read-only) and run them through the agents."""
+    try:
+        posts, notes = await socialcrawl.pull(platforms.split(",") if platforms else None)
+    except socialcrawl.SocialCrawlError as e:
+        raise HTTPException(400, str(e))
+    bg.add_task(_process_many, posts, 0.3)
+    return {"queued": len(posts), "notes": notes}
 
 
 @app.get("/api/items")
