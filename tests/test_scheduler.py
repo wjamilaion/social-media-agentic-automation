@@ -21,7 +21,7 @@ def _fake_pull(items=1, credits=5, fail=False):
 
 def test_schedule_respects_plan_minimum_and_needs_a_key(client):
     r = client.put("/api/t/ptcl/schedule", json={"enabled": True, "interval_min": 5})
-    assert r.status_code == 422 and "60 minutes" in r.json()["detail"]
+    assert r.status_code == 422 and "one pull every 60 minutes" in r.json()["detail"]
     r = client.put("/api/t/ptcl/schedule", json={"enabled": True, "interval_min": 60})
     assert r.status_code == 422 and "API key" in r.json()["detail"]
 

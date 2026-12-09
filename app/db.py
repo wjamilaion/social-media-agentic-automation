@@ -58,6 +58,20 @@ CREATE TABLE IF NOT EXISTS pull_jobs (
   next_run_at REAL, last_run_at REAL, last_status TEXT, failures INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (tenant_id, kind)
 );
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, pw_hash TEXT NOT NULL,
+  is_superadmin INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memberships (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  role TEXT NOT NULL, created_at REAL NOT NULL,
+  PRIMARY KEY (user_id, tenant_id)
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at REAL NOT NULL, expires_at REAL NOT NULL
+);
 """
 
 _lock = threading.RLock()
@@ -247,3 +261,80 @@ def due_jobs(now: float) -> list[dict]:
     rows = _q("SELECT tenant_id, kind FROM pull_jobs WHERE enabled = 1 AND (next_run_at IS NULL OR next_run_at <= ?)",
               (now,))
     return [get_job(r["tenant_id"], r["kind"]) for r in rows]
+
+
+# --------------------------------------------------------------------------- #
+# Users, memberships, sessions
+# --------------------------------------------------------------------------- #
+def _user(r) -> Optional[dict]:
+    if not r:
+        return None
+    u = dict(r)
+    u["is_superadmin"] = bool(u["is_superadmin"])
+    return u
+
+
+def get_user_by_email(email: str) -> Optional[dict]:
+    return _user(_one("SELECT * FROM users WHERE email = ?", (email.strip().lower(),)))
+
+
+def get_user(user_id: str) -> Optional[dict]:
+    return _user(_one("SELECT * FROM users WHERE id = ?", (user_id,)))
+
+
+def count_users() -> int:
+    return _one("SELECT COUNT(*) FROM users")[0]
+
+
+def create_user(user_id: str, email: str, name: str, pw_hash: str, is_superadmin: bool = False) -> dict:
+    _x("INSERT INTO users (id, email, name, pw_hash, is_superadmin, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+       (user_id, email.strip().lower(), name, pw_hash, int(is_superadmin), time.time()))
+    return get_user(user_id)
+
+
+def set_password(user_id: str, pw_hash: str) -> None:
+    _x("UPDATE users SET pw_hash = ? WHERE id = ?", (pw_hash, user_id))
+
+
+def set_membership(user_id: str, tenant_id: str, role: str) -> None:
+    _x("""INSERT INTO memberships (user_id, tenant_id, role, created_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT(user_id, tenant_id) DO UPDATE SET role = excluded.role""", (user_id, tenant_id, role, time.time()))
+
+
+def remove_membership(user_id: str, tenant_id: str) -> None:
+    _x("DELETE FROM memberships WHERE user_id = ? AND tenant_id = ?", (user_id, tenant_id))
+
+
+def get_role(user_id: str, tenant_id: str) -> Optional[str]:
+    r = _one("SELECT role FROM memberships WHERE user_id = ? AND tenant_id = ?", (user_id, tenant_id))
+    return r["role"] if r else None
+
+
+def user_tenant_roles(user_id: str) -> dict[str, str]:
+    return {r["tenant_id"]: r["role"] for r in _q("SELECT tenant_id, role FROM memberships WHERE user_id = ?", (user_id,))}
+
+
+def list_members(tenant_id: str) -> list[dict]:
+    rows = _q("""SELECT u.id, u.email, u.name, m.role, m.created_at FROM memberships m JOIN users u ON u.id = m.user_id
+                 WHERE m.tenant_id = ? ORDER BY u.email""", (tenant_id,))
+    return [dict(r) for r in rows]
+
+
+def create_session(token_hash: str, user_id: str, ttl: float) -> None:
+    now = time.time()
+    _x("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+       (token_hash, user_id, now, now + ttl))
+
+
+def session_user(token_hash: str) -> Optional[dict]:
+    r = _one("""SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+                WHERE s.token_hash = ? AND s.expires_at > ?""", (token_hash, time.time()))
+    return _user(r)
+
+
+def delete_session(token_hash: str) -> None:
+    _x("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+
+def delete_user_sessions(user_id: str, keep: Optional[str] = None) -> None:
+    _x("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (user_id, keep or ""))

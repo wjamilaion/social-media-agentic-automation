@@ -12,8 +12,10 @@ def app_modules(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "test.db"))
     monkeypatch.setenv("APP_SECRET_KEY", "test-secret")
     monkeypatch.delenv("SOCIALCRAWL_API_KEY", raising=False)
-    from app import agents, db, main, plans, scheduler, secrets_store, service, socialcrawl, tenants
-    mods = (db, secrets_store, agents, socialcrawl, plans, tenants, service, scheduler, main)
+    monkeypatch.setenv("ADMIN_EMAIL", ADMIN[0])
+    monkeypatch.setenv("ADMIN_PASSWORD", ADMIN[1])
+    from app import agents, auth, db, main, plans, scheduler, secrets_store, service, socialcrawl, tenants
+    mods = (db, secrets_store, agents, socialcrawl, plans, tenants, service, scheduler, auth, main)
     for m in mods:
         importlib.reload(m)
     db._conn = None
@@ -23,7 +25,24 @@ def app_modules(tmp_path, monkeypatch):
         db._conn = None
 
 
+ADMIN = ("root@example.test", "test-password-123")
+
+
+def sign_in(c: TestClient, email: str, password: str):
+    r = c.post("/api/auth/login", json={"email": email, "password": password})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 @pytest.fixture()
-def client(app_modules):
+def anon(app_modules):
+    """A client that has not signed in."""
     with TestClient(app_modules["main"].app) as c:
         yield c
+
+
+@pytest.fixture()
+def client(anon):
+    """Signed in as the platform admin (admin of every tenant)."""
+    sign_in(anon, *ADMIN)
+    return anon

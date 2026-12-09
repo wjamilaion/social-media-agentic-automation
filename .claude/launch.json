@@ -4,8 +4,20 @@
     {
       "name": "demo-bank",
       "runtimeExecutable": "bash",
-      "runtimeArgs": ["-c", "set -a; [ -f .env ] && . ./.env; MAIN_ENV=\"$(git rev-parse --path-format=absolute --git-common-dir)/../.env\"; [ -f \"$MAIN_ENV\" ] && . \"$MAIN_ENV\"; set +a; exec .venv/bin/uvicorn app.main:app --port 8000"],
+      "runtimeArgs": [
+        "-c",
+        "set -a; [ -f .env ] && . ./.env; MAIN_ENV=\"$(git rev-parse --path-format=absolute --git-common-dir)/../.env\"; [ -f \"$MAIN_ENV\" ] && . \"$MAIN_ENV\"; set +a; exec .venv/bin/uvicorn app.main:app --port 8000"
+      ],
       "port": 8000
+    },
+    {
+      "name": "saas-mock",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "set -a; [ -f .env ] && . ./.env; MOCK_MODE=1; ANTHROPIC_API_KEY=; SOCIALCRAWL_BASE=http://127.0.0.1:8001/v1; SOCIALCRAWL_API_KEY=fake-local-key; DATABASE_PATH=var/browser-test.db; SCHEDULER_TICK_SECONDS=5; set +a; .venv/bin/uvicorn scripts.fake_socialcrawl:app --port 8001 --log-level warning & exec .venv/bin/uvicorn app.main:app --port 8010"
+      ],
+      "port": 8010
     }
   ]
 }
