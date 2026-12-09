@@ -41,11 +41,16 @@ Tests (offline, mock mode): `pip install -r requirements-dev.txt && pytest -q te
 ```bash
 pip install -r requirements.txt
 ant auth login            # or: export ANTHROPIC_API_KEY=...
+export ADMIN_EMAIL=you@example.com ADMIN_PASSWORD='a-long-password'   # first platform admin
 uvicorn app.main:app --port 8000
-# open http://localhost:8000
+# open http://localhost:8000 and sign in
 ```
 
+The first platform admin is created from `ADMIN_EMAIL`/`ADMIN_PASSWORD` only when the database has no users. Set `APP_SECRET_KEY` to a long random value and keep it safe: it encrypts tenants' own API keys. Behind HTTPS, set `COOKIE_SECURE=1`. All settings are listed in `.env.example`.
+
 - **Offline UI test without Claude:** `MOCK_MODE=1 uvicorn app.main:app --port 8000`. This uses keyword rules and canned replies. Use it only to test the UI, not for the demo.
+- **Zero-cost browser testing:** the `saas-mock` launch config (`.claude/launch.json`) runs mock agents, a local fake SocialCrawl (`scripts/fake_socialcrawl.py`, port 8001) and a separate database (`var/browser-test.db`), so nothing calls Claude or spends SocialCrawl credits.
+- **Docker:** `docker compose up --build`. The database lives on the `app-data` volume; secrets come from `.env`.
 - **Model:** `CLAUDE_MODEL` (default `claude-opus-5-5`). Server-side refusal fallback is enabled.
 
 ## Demo script
@@ -58,6 +63,13 @@ uvicorn app.main:app --port 8000
 5. Open a **T3** item (fraud victim, bereavement, legal threat, fake "support" account): the agent did not reply and wrote an escalation brief instead.
 6. **Live test:** type a post (or use the example chips) in Urdu or Roman Urdu and watch it go through the pipeline.
 
+## SaaS features
+
+- **Sign-in and roles.** Email and password sign-in. Each user has a role per tenant: *viewer* (reads the inbox), *agent* (also approves, escalates, dismisses, sends test posts and pulls), *admin* (also settings, members, audit). Platform admins open every tenant and create tenants. A tenant a user has no role in looks like it does not exist.
+- **Settings** (`/settings`): brand, policy and knowledge base, connected accounts (a tenant can use its own SocialCrawl key, stored encrypted), scheduled pulls, members, plan and usage, audit log with CSV export, new tenant, and password change.
+- **Plans and limits** (`app/plans.py`): Trial, Starter and Pro set seats, monthly Claude calls, monthly SocialCrawl credits and the shortest pull interval. Admins can add daily caps. When a cap is hit, pulls are refused and new posts go to a human instead of Claude. Prices are placeholders; no payment provider is connected, and only platform admins change plans.
+- **Scheduler:** pulls run on each tenant's interval, back off after failures (up to 6 hours), and skip without counting a failure when a cap is reached.
+
 ## Optional: live Facebook Page loop
 
 1. Create a Meta app (development mode) and a test Page you admin. Add the Webhooks and Pages products.
@@ -66,8 +78,11 @@ uvicorn app.main:app --port 8000
 4. Subscribe the Page to the `feed` field. Set `META_PAGE_ID`, `META_PAGE_ACCESS_TOKEN` and `META_AUTO_POST=1`.
 5. Comment on the test Page from a phone: the reply is posted (and the comment hidden if it contains PII).
 
-The Page belongs to the tenant in `META_TENANT` (default `demo-bank`).
+The Page belongs to the tenant in `META_TENANT` (default `demo-bank`). Set `META_APP_SECRET` so webhook calls must carry a valid `X-Hub-Signature-256`; set `REQUIRE_WEBHOOK_SIGNATURE=1` to refuse calls when the secret is missing.
 
 ## Not production-ready (by design)
 
-There is no sign-in yet, so anyone who can reach the server can open every tenant (Phase 3). There is no scheduled pulling (Phase 2), no webhook signature check (`X-Hub-Signature-256`), and the CRM is a mock. These are pilot items.
+- The CRM is a mock and replies are never posted to LinkedIn or X (SocialCrawl is read-only).
+- Billing has no payment provider; plan prices are placeholders.
+- SQLite on one server: fine for a pilot, but move to Postgres before running several app instances.
+- No password reset by email and no single sign-on yet.

@@ -311,6 +311,59 @@ async function addMember(){
   catch(e) { $("mErr").textContent = e.message; }
 }
 
+// ---- Plan & usage ----
+function meter(label, used, cap){
+  const pct = cap ? Math.min(100, Math.round(100 * used / cap)) : 0;
+  return `<div style="display:flex;justify-content:space-between;font-size:13px"><span>${label}</span>
+    <b>${used.toLocaleString()}${cap ? " / " + cap.toLocaleString() : " (no cap)"}</b></div>
+    <div class="meter" role="progressbar" aria-label="${label}" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><div class="${pct >= 90 ? "hot" : ""}" style="width:${pct}%"></div></div>`;
+}
+async function loadPlan(){
+  const b = await api(T("/billing"));
+  const uM = b.usage_month, uD = b.usage_today, c = b.caps;
+  const days = {};
+  b.by_day.forEach(r => { (days[r.day] ||= {})[r.metric] = r.amount; });
+  const maxCalls = Math.max(1, ...Object.values(days).map(d => d.claude_calls || 0));
+  const planOpts = Object.entries(platform.plans).map(([k, p]) =>
+    `<option value="${k}" ${k===b.plan_id?"selected":""}>${esc(p.label)} · $${p.price_usd_month}/mo (placeholder)</option>`).join("");
+  $("planBody").innerHTML = `
+    <div class="row" style="margin-top:0"><span class="pill ok">${esc(b.plan.label)} plan</span>
+      <span class="note">$${b.plan.price_usd_month}/month list price (placeholder, no payment provider connected)</span></div>
+    ${b.can_change_plan ? `<div class="row"><select id="planSel" style="max-width:320px">${planOpts}</select>
+      <button class="btn sec" onclick="changePlan()">Change plan</button></div>` : ""}
+    <h3 style="font-size:13px;margin:18px 0 6px">This month (UTC)</h3>
+    ${meter("Claude calls", uM.claude_calls || 0, c.claude_calls.month)}
+    ${meter("SocialCrawl credits", uM.socialcrawl_credits || 0, c.socialcrawl_credits.month)}
+    ${meter("Seats", b.seats_used, b.plan.seats)}
+    <h3 style="font-size:13px;margin:18px 0 6px">Today (UTC)</h3>
+    ${meter("Claude calls", uD.claude_calls || 0, c.claude_calls.day)}
+    ${meter("SocialCrawl credits", uD.socialcrawl_credits || 0, c.socialcrawl_credits.day)}
+    <div class="note">Claude tokens this month: ${(uM.claude_input_tokens || 0).toLocaleString()} in, ${(uM.claude_output_tokens || 0).toLocaleString()} out.
+      Scheduled pulls at most every ${b.plan.min_poll_minutes} minutes.</div>
+    <h3 style="font-size:13px;margin:18px 0 6px">Daily caps (0 = only the plan's monthly cap)</h3>
+    <div class="grid">
+      <div><label for="d_claude">Claude calls per day</label><input id="d_claude" type="number" min="0" value="${c.claude_calls.day}"></div>
+      <div><label for="d_sc">SocialCrawl credits per day</label><input id="d_sc" type="number" min="0" value="${c.socialcrawl_credits.day}"></div>
+    </div>
+    <div class="row"><button class="btn pri" onclick="saveCaps()">Save daily caps</button><span class="err" id="capErr"></span></div>
+    <h3 style="font-size:13px;margin:18px 0 6px">Last 30 days</h3>
+    ${Object.keys(days).length ? `<table><thead><tr><th>Day</th><th>Claude calls</th><th>SocialCrawl credits</th></tr></thead><tbody>
+      ${Object.entries(days).reverse().map(([d, v]) => `<tr><td>${d}</td><td><div style="display:flex;gap:8px;align-items:center">
+        <div class="meter" style="width:120px;margin:0"><div style="width:${Math.round(100*(v.claude_calls||0)/maxCalls)}%"></div></div>${v.claude_calls || 0}</div></td>
+        <td>${v.socialcrawl_credits || 0}</td></tr>`).join("")}</tbody></table>` : `<div class="note">No usage yet.</div>`}`;
+}
+async function saveCaps(){
+  $("capErr").textContent = "";
+  try { await post(T("/profile"), {daily_claude_calls_limit: +$("d_claude").value || 0, daily_socialcrawl_credits_limit: +$("d_sc").value || 0}, "PUT");
+        toast("Daily caps saved"); profile = await api(T("/profile")); loadPlan(); }
+  catch(e) { $("capErr").textContent = e.message; }
+}
+async function changePlan(){
+  try { await post(T("/plan"), {plan: $("planSel").value}, "PUT"); toast("Plan changed"); loadPlan(); }
+  catch(e) { toast(e.message, true); }
+}
+function auditCsvReady(){ const l = $("auditCsv"); l.href = T("/audit.csv"); l.hidden = false; }
+
 // ---- Audit ----
 async function loadAudit(){
   const rows = await api(T("/audit"));

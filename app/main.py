@@ -8,6 +8,10 @@ role in that tenant (viewer < agent < admin), and only reads or writes that tena
 from __future__ import annotations
 
 import asyncio
+import csv
+import hashlib
+import hmac
+import io
 import json
 import logging
 import os
@@ -17,7 +21,7 @@ from contextlib import asynccontextmanager
 from typing import Optional
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -286,6 +290,10 @@ def _check_role(role: str) -> None:
 def add_member(body: NewMember, a: Access = Depends(admin)):
     _check_role(body.role)
     user = db.get_user_by_email(body.email)
+    members = db.list_members(a["id"])
+    seats = plans.plan_of(a.tenant)["seats"]
+    if not (user and any(m["id"] == user["id"] for m in members)) and len(members) >= seats:
+        raise HTTPException(409, f"The {plans.plan_of(a.tenant)['label']} plan includes {seats} seats, all in use")
     if not user:
         if not body.password:
             raise HTTPException(422, "This email has no account yet: set a first password for it")
@@ -326,6 +334,57 @@ def remove_member(user_id: str, a: Access = Depends(admin)):
     db.remove_membership(user_id, a["id"])
     db.audit(a["id"], actor(a), "member_removed", member["email"])
     return {"ok": True}
+
+
+# --------------------------------------------------------------------------- #
+# Plan, usage and exports
+# --------------------------------------------------------------------------- #
+@app.get("/api/t/{tenant_id}/billing")
+def billing(days: int = 30, a: Access = Depends(admin)):
+    t = a.tenant
+    p = plans.plan_of(t)
+    u = plans.usage(t["id"])
+    since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - max(1, min(days, 366)) * 86400))
+    return {"plan_id": t.get("plan") or plans.DEFAULT_PLAN, "plan": p, "caps": plans.caps(t),
+            "usage_today": u["today"], "usage_month": u["month"],
+            "seats_used": len(db.list_members(t["id"])), "by_day": db.usage_by_day(t["id"], since),
+            "can_change_plan": a.user["is_superadmin"]}
+
+
+class PlanChange(BaseModel):
+    plan: str
+
+
+@app.put("/api/t/{tenant_id}/plan")
+def change_plan(body: PlanChange, a: Access = Depends(admin)):
+    if not a.user["is_superadmin"]:
+        raise HTTPException(403, "Only platform admins can change a tenant's plan")
+    if body.plan not in plans.PLANS:
+        raise HTTPException(422, f"plan must be one of {', '.join(plans.PLANS)}")
+    old = a.tenant.get("plan") or plans.DEFAULT_PLAN
+    db.save_tenant(a.tenant | {"plan": body.plan})
+    db.audit(a["id"], actor(a), "plan_changed", f"{old} -> {body.plan}")
+    return {"plan": body.plan}
+
+
+def _csv_cell(v) -> str:
+    """Neutralise spreadsheet formulas in exported text (CSV injection)."""
+    v = "" if v is None else str(v)
+    return "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+
+
+@app.get("/api/t/{tenant_id}/audit.csv")
+def audit_csv(a: Access = Depends(admin)):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["time_utc", "actor", "action", "item_id", "detail"])
+    for r in db.list_audit(a["id"], limit=100_000):
+        w.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(r["at"])), _csv_cell(r["actor"]),
+                    _csv_cell(r["action"]), _csv_cell(r["item_id"]), _csv_cell(r["detail"])])
+    db.audit(a["id"], actor(a), "audit_exported", "CSV download")
+    name = f"audit-{a['id']}-{time.strftime('%Y%m%d', time.gmtime())}.csv"
+    return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 # --------------------------------------------------------------------------- #
@@ -470,11 +529,18 @@ def meta_verify(request: Request):
 
 @app.post("/webhook/meta")
 async def meta_event(request: Request, bg: BackgroundTasks):
-    # NOTE: for anything beyond a demo, verify the X-Hub-Signature-256 header with the app secret.
+    raw = await request.body()
+    secret = os.getenv("META_APP_SECRET", "")
+    if secret:
+        expected = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, request.headers.get("X-Hub-Signature-256", "")):
+            raise HTTPException(403, "Bad signature")
+    elif os.getenv("REQUIRE_WEBHOOK_SIGNATURE", "0") == "1":
+        raise HTTPException(503, "META_APP_SECRET is not set")
     tenant = db.get_tenant(META_TENANT)
     if not tenant:
         raise HTTPException(503, "META_TENANT is not a known tenant")
-    body = await request.json()
+    body = json.loads(raw or b"{}")
     for post in meta.parse_feed_webhook(body):
         item = service.new_item(tenant, post)
         bg.add_task(service.process, tenant, item)

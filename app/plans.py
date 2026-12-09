@@ -52,7 +52,7 @@ def blocked(tenant: dict, metric: str, needed: int = 1) -> Optional[str]:
     """Why `needed` more units of `metric` would exceed a cap, or None if allowed."""
     u = usage(tenant["id"])
     c = caps(tenant)[metric]
-    label = metric.replace("_", " ")
+    label = {"claude_calls": "Claude calls", "socialcrawl_credits": "SocialCrawl credits"}.get(metric, metric.replace("_", " "))
     if c["day"] and u["today"].get(metric, 0) + needed > c["day"]:
         return f"Daily {label} limit reached ({c['day']:,})"
     if c["month"] and u["month"].get(metric, 0) + needed > c["month"]:

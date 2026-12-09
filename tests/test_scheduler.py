@@ -77,7 +77,7 @@ def test_credit_limit_skips_pull_without_counting_failure(client, app_modules, m
     db.add_usage("ptcl", "socialcrawl_credits", 10)
     client.put("/api/t/ptcl/schedule", json={"enabled": True, "interval_min": 60})
     [job] = asyncio.run(scheduler.tick(time.time()))
-    assert job["failures"] == 0 and "Daily socialcrawl credits limit" in job["last_status"] and not fake.calls
+    assert job["failures"] == 0 and "Daily SocialCrawl credits limit" in job["last_status"] and not fake.calls
     r = client.post("/api/t/ptcl/ingest/socialcrawl")
     assert r.status_code == 400 and "limit" in r.json()["detail"]
 
@@ -90,4 +90,4 @@ def test_claude_limit_routes_posts_to_a_person(client):
         if items and items[0]["status"] != "processing":
             break
         time.sleep(0.05)
-    assert items[0]["status"] == "needs_human" and "Daily claude calls limit" in items[0]["error"]
+    assert items[0]["status"] == "needs_human" and "Daily Claude calls limit" in items[0]["error"]
