@@ -13,11 +13,10 @@ from typing import Literal, Optional
 import anthropic
 from pydantic import BaseModel, Field
 
-from .kb import BRAND_POLICY, KNOWLEDGE_BASE
+from .presets import preset
 
 MODEL = os.getenv("CLAUDE_MODEL", "claude-opus-5-5")
 MOCK_MODE = os.getenv("MOCK_MODE", "0") == "1"
-HIGH_REACH_FOLLOWERS = 20_000
 
 _client: Optional[anthropic.AsyncAnthropic] = None
 
@@ -105,58 +104,64 @@ def redact(text: str) -> str:
 # --------------------------------------------------------------------------- #
 # Prompts
 # --------------------------------------------------------------------------- #
-SYSTEM_BASE = f"""You are part of Demo Bank's social media care system. Demo Bank is a retail bank in Pakistan.
-Customers write in English, Urdu (Nastaliq script) and Roman Urdu, often mixed.
+def system_prompt(tenant: dict) -> str:
+    """The large, stable part of every call for this tenant (cached by the API)."""
+    return f"""You are part of {tenant['name']}'s social media care system. {tenant.get('description', '')}
+Customers write in {tenant.get('languages') or 'English'}.
 
-{BRAND_POLICY}
+{tenant.get('policy', '')}
 
-{KNOWLEDGE_BASE}
+{tenant.get('knowledge_base', '')}
 """
 
-TRIAGE_INSTRUCTIONS = """Role: TRIAGE AGENT. Classify the social media post below.
+
+def _fill(text: str, tenant: dict) -> str:
+    return text.replace("{brand}", tenant["name"])
+
+
+def triage_instructions(tenant: dict) -> str:
+    return _fill("""Role: TRIAGE AGENT. Classify the social media post below.
 
 Tier guidance:
-- T0: simple FAQ answerable fully from the knowledge base, or praise/thanks.
-- T1: routine service issue (card declined, app login, lost card, ATM cash not dispensed, delivery delay) where
-  a standard empathetic reply + move-to-private + ticket is right.
-- T2: angry complaint about money/fees/charges/delays, repeated complaint, anything where wording needs human approval,
-  requests for financial advice, or authors with large reach who are not in a T3 situation.
-- T3: fraud victim, unauthorised transaction, bereavement, vulnerable customer, legal threat, regulator/Mohtasib
-  threat, journalist/media, discrimination, staff misconduct, impersonation of Demo Bank, viral risk.
-- IGNORE: spam unrelated to Demo Bank.
-A post from an account pretending to be Demo Bank support is intent=impersonation, tier T3.
-A customer asking whether an SMS, call, link or message is genuine, who has NOT shared details or lost money,
-is intent=scam_check, tier T1: a fast "do not click / Demo Bank never asks for OTP" warning protects them best.
-If they already shared a PIN/OTP/card details or lost money, it is intent=fraud_report, tier T3.
-Use risk_flags=["none"] when nothing applies."""
+""" + preset(tenant["industry"])["tiers"] + """
+- IGNORE: spam, or a post that has nothing to do with {brand}.
+A post from an account pretending to be {brand} support is intent=impersonation, tier T3.
+Use risk_flags=["none"] when nothing applies.""", tenant)
 
-RESPONDER_INSTRUCTIONS = """Role: RESPONDER AGENT. Draft Demo Bank's response to the post below, following the policy exactly.
+
+def responder_instructions(tenant: dict) -> str:
+    p = preset(tenant["industry"])
+    return _fill("""Role: RESPONDER AGENT. Draft {brand}'s response to the post below, following the policy exactly.
 - Use only facts in the knowledge base. If unsure, say the team will look into it privately.
 - Match the customer's language and script.
-- For account-specific issues: brief empathy + safe next step + move to DM/WhatsApp/helpline.
+- For account-specific issues: brief empathy + safe next step + move to a private channel from the policy.
 - If the post exposed sensitive data: advise deleting it and set hide_original_post=true.
-- For impersonation/scam accounts: public_reply should warn customers that this is not an official Demo Bank account
-  and that Demo Bank never asks for card numbers/OTP; hide_original_post=true.
+- For impersonation/scam accounts: public_reply should warn customers that this is not an official {brand} account
+  and that """ + p["scam_warning"] + """; hide_original_post=true.
 - For T2/T3 you are drafting a SUGGESTION for a human; still write the best possible reply and an escalation_brief.
 - For praise: a short warm thank-you, no ticket.
-- create_ticket=true for any complaint, service issue, fraud, or escalation."""
-
-COMPLIANCE_INSTRUCTIONS = """Role: COMPLIANCE GUARD. Check the drafted PUBLIC reply against the hard rules in the policy.
-Fail it if it: asks for or repeats sensitive data (card/account/CNIC/PIN/OTP/phone of customer/balance); promises a refund,
-reversal, waiver, compensation or a timeline not in the knowledge base; gives investment/tax/legal advice; admits liability or
-blames staff; confirms the person is a customer; argues or is sarcastic; states facts not in the knowledge base; or is in a
-different language/script than the customer. Official Demo Bank helpline/WhatsApp numbers are allowed.
-If it fails, provide a compliant revised_public_reply in the same language."""
+- create_ticket=true for any complaint, service issue, fraud, or escalation.""", tenant)
 
 
-def _post_block(post: dict, triage: Optional[Triage] = None) -> str:
+def compliance_instructions(tenant: dict) -> str:
+    p = preset(tenant["industry"])
+    return _fill("""Role: COMPLIANCE GUARD. Check the drafted PUBLIC reply against the hard rules in the policy.
+Fail it if it: asks for or repeats sensitive data (card/account/CNIC/PIN/OTP/phone of customer/balance/address);
+promises a refund, reversal, waiver, compensation or a timeline not in the knowledge base; """ + p["compliance_extra"] + """
+admits liability or blames staff; argues or is sarcastic; states facts not in the knowledge base; signs off as anyone
+other than {brand}; or is in a different language/script than the customer. Official {brand} contact channels from the
+knowledge base are allowed.
+If it fails, provide a compliant revised_public_reply in the same language.""", tenant)
+
+
+def _post_block(post: dict, tenant: dict, triage: Optional[Triage] = None) -> str:
     lines = [
         f"Platform: {post['platform']}",
         f"Author: {post['author']} (followers: {post.get('followers', 0)})",
         f"Post text (sensitive numbers redacted by the system): {redact(post['text'])}",
     ]
     if post.get("in_reply_to"):
-        lines.insert(2, f"This is a comment under the bank's own post, which said: {redact(post['in_reply_to'])}")
+        lines.insert(2, f"This is a comment under {tenant['name']}'s own post, which said: {redact(post['in_reply_to'])}")
     if post.get("pii_found"):
         lines.append(f"System PII scan found in the ORIGINAL post: {', '.join(post['pii_found'])}")
     if triage:
@@ -164,8 +169,9 @@ def _post_block(post: dict, triage: Optional[Triage] = None) -> str:
     return "\n".join(lines)
 
 
-async def _call(instructions: str, user_content: str, schema: type[BaseModel], effort: str) -> BaseModel:
-    """One structured Claude call. The large policy+KB system prompt is cached."""
+async def _call(tenant: dict, instructions: str, user_content: str, schema: type[BaseModel], effort: str,
+                usage=None) -> BaseModel:
+    """One structured Claude call. The tenant's large policy+KB system prompt is cached."""
     resp = await client().beta.messages.parse(
         model=MODEL,
         max_tokens=8000,
@@ -173,13 +179,19 @@ async def _call(instructions: str, user_content: str, schema: type[BaseModel], e
         fallbacks="default",  # re-run on a fallback model if a safety classifier declines
         cache_control={"type": "ephemeral"},
         system=[
-            {"type": "text", "text": SYSTEM_BASE, "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": system_prompt(tenant), "cache_control": {"type": "ephemeral"}},
             {"type": "text", "text": instructions},
         ],
         output_config={"effort": effort},
         messages=[{"role": "user", "content": user_content}],
         output_format=schema,
     )
+    if usage and resp.usage:
+        u = resp.usage
+        usage("claude_input_tokens", (u.input_tokens or 0) + (u.cache_creation_input_tokens or 0)
+              + (u.cache_read_input_tokens or 0))
+        usage("claude_output_tokens", u.output_tokens or 0)
+        usage("claude_calls", 1)
     if resp.stop_reason == "refusal":
         raise RuntimeError("Model declined this post; route to a human.")
     if resp.parsed_output is None:
@@ -195,7 +207,7 @@ _T3_FLAGS = {"fraud", "vulnerable_customer", "legal_or_regulator", "staff_miscon
              "discrimination", "impersonation_account"}
 
 
-def route(post: dict, triage: Triage, compliance: Optional[ComplianceResult]) -> tuple[str, list[str]]:
+def route(post: dict, triage: Triage, compliance: Optional[ComplianceResult], high_reach: int = 20_000) -> tuple[str, list[str]]:
     tier, reasons = triage.tier, []
 
     def bump(to: str, why: str):
@@ -215,8 +227,8 @@ def route(post: dict, triage: Triage, compliance: Optional[ComplianceResult]) ->
         t3_flags = set()
     if t3_flags:
         bump("T3", "Risk flag requires human ownership")
-    if post.get("followers", 0) >= HIGH_REACH_FOLLOWERS:
-        bump("T2", f"High-reach author (>= {HIGH_REACH_FOLLOWERS:,} followers)")
+    if post.get("followers", 0) >= high_reach:
+        bump("T2", f"High-reach author (>= {high_reach:,} followers)")
     if "media_or_influencer" in triage.risk_flags:
         bump("T2", "Media/influencer")
     if post.get("pii_found"):
@@ -229,16 +241,17 @@ def route(post: dict, triage: Triage, compliance: Optional[ComplianceResult]) ->
 # --------------------------------------------------------------------------- #
 # Pipeline
 # --------------------------------------------------------------------------- #
-async def run_pipeline(post: dict, log) -> dict:
-    """Process one post. `log(step, detail)` records the trace shown in the UI."""
+async def run_pipeline(post: dict, log, tenant: dict, usage=None) -> dict:
+    """Process one post for one tenant. `log(step, detail)` records the trace shown in the UI;
+    `usage(metric, amount)` records Claude usage against the tenant."""
     post["pii_found"] = scan_pii(post["text"])
     log("pii_scan", f"Found: {', '.join(post['pii_found'])}" if post["pii_found"] else "No sensitive data")
 
     if MOCK_MODE:
         from .mock import mock_triage, mock_draft, mock_compliance
-        triage = mock_triage(post)
+        triage = mock_triage(post, tenant)
     else:
-        triage = await _call(TRIAGE_INSTRUCTIONS, _post_block(post), Triage, effort="low")
+        triage = await _call(tenant, triage_instructions(tenant), _post_block(post, tenant), Triage, effort="low", usage=usage)
     log("triage", f"{triage.tier} · {triage.intent} · {triage.sentiment} · {triage.language}")
 
     if triage.tier == "IGNORE":
@@ -246,9 +259,10 @@ async def run_pipeline(post: dict, log) -> dict:
                 "final_tier": "IGNORE", "route_reasons": ["Spam / unrelated"], "final_reply": ""}
 
     if MOCK_MODE:
-        draft = mock_draft(post, triage)
+        draft = mock_draft(post, triage, tenant)
     else:
-        draft = await _call(RESPONDER_INSTRUCTIONS, _post_block(post, triage), Draft, effort="medium")
+        draft = await _call(tenant, responder_instructions(tenant), _post_block(post, tenant, triage), Draft,
+                            effort="medium", usage=usage)
     log("responder", "Draft ready")
 
     compliance = None
@@ -257,9 +271,9 @@ async def run_pipeline(post: dict, log) -> dict:
             compliance = mock_compliance(draft)
         else:
             compliance = await _call(
-                COMPLIANCE_INSTRUCTIONS,
-                _post_block(post) + f"\n\nDrafted PUBLIC reply:\n{draft.public_reply}",
-                ComplianceResult, effort="low",
+                tenant, compliance_instructions(tenant),
+                _post_block(post, tenant) + f"\n\nDrafted PUBLIC reply:\n{draft.public_reply}",
+                ComplianceResult, effort="low", usage=usage,
             )
         log("compliance", "PASS" if compliance.verdict == "pass" else f"FAIL: {'; '.join(compliance.issues)}")
 
@@ -268,7 +282,7 @@ async def run_pipeline(post: dict, log) -> dict:
         final_reply = compliance.revised_public_reply
         log("compliance", "Using guard's compliant rewrite")
 
-    tier, reasons = route(post, triage, compliance)
+    tier, reasons = route(post, triage, compliance, int(tenant.get("high_reach_followers") or 20_000))
     log("router", f"Final tier {tier}" + (f" ({'; '.join(reasons)})" if reasons else ""))
 
     return {
@@ -284,6 +298,6 @@ async def run_pipeline(post: dict, log) -> dict:
 _sem = asyncio.Semaphore(int(os.getenv("MAX_CONCURRENCY", "4")))
 
 
-async def run_pipeline_limited(post: dict, log) -> dict:
+async def run_pipeline_limited(post: dict, log, tenant: dict, usage=None) -> dict:
     async with _sem:
-        return await run_pipeline(post, log)
+        return await run_pipeline(post, log, tenant, usage)

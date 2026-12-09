@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Demo Bank · Social Care Agent</title>
+<title>Social Care Agent</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Nastaliq+Urdu:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -22,6 +22,8 @@
   header .sp{flex:1}
   .badge{padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(255,255,255,.18)}
   .badge.warn{background:#fde68a;color:#7c2d12}
+  .tenant{font:inherit;font-weight:600;border:1px solid rgba(255,255,255,.5);border-radius:8px;padding:7px 10px;background:rgba(255,255,255,.12);color:#fff}
+  .tenant option{color:var(--ink)}
   button{font:inherit;border:0;border-radius:8px;padding:8px 14px;cursor:pointer;font-weight:600}
   .btn{background:#fff;color:var(--brand)} .btn.ghost{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.5)}
   .btn.pri{background:var(--brand);color:#fff} .btn.ok{background:var(--t0);color:#fff}
@@ -79,12 +81,14 @@
 </head>
 <body>
 <header>
-  <div class="logo">DB</div>
-  <div><h1>Demo Bank · Social Care Agent</h1><div class="sub">Agentic monitoring, triage, response &amp; escalation · MVP</div></div>
+  <div class="logo" id="logo">…</div>
+  <div><h1 id="brandTitle">Social Care Agent</h1><div class="sub">Agentic monitoring, triage, response &amp; escalation · multi-tenant MVP</div></div>
+  <select class="tenant" id="tenantSel" onchange="switchTenant(this.value)" title="Tenant"></select>
   <div class="sp"></div>
+  <span id="usage" class="badge" title="Usage for this tenant today (UTC)"></span>
   <span id="mode" class="badge">…</span>
   <button class="btn" id="pullBtn" style="display:none" onclick="pullReal()" title="Read-only: replies are drafted, never posted">⇣ Pull real posts</button>
-  <button class="btn" onclick="replay()">▶ Replay last 30 days</button>
+  <button class="btn" id="replayBtn" style="display:none" onclick="replay()">▶ Replay last 30 days</button>
   <button class="btn ghost" onclick="resetAll()">Reset</button>
 </header>
 
@@ -102,7 +106,7 @@
   <section class="panel">
     <h2>Inbox</h2>
     <div class="filters" id="filters"></div>
-    <div id="list"><div class="empty">Click “Replay last 30 days” or simulate a post →</div></div>
+    <div id="list"><div class="empty">Loading…</div></div>
   </section>
 
   <section class="panel"><h2>Agent workspace</h2><div id="detail" class="detail"><div class="empty">Select a post to see what the agents did.</div></div></section>
@@ -112,7 +116,7 @@
     <div class="side sim">
       <p class="note">Type a post as a customer (English, اردو or Roman Urdu). It goes through the same pipeline.</p>
       <div class="ex" id="examples"></div>
-      <textarea id="simText" placeholder="e.g. @DemoBank my card is not working abroad"></textarea>
+      <textarea id="simText"></textarea>
       <div class="row">
         <input id="simAuthor" value="@live_demo" style="flex:1;padding:7px 9px;border:1px solid var(--line);border-radius:8px;font:inherit">
         <input id="simFollowers" type="number" value="150" title="followers" style="width:90px;padding:7px 9px;border:1px solid var(--line);border-radius:8px;font:inherit">
@@ -130,23 +134,23 @@
 const PLAT = {x:"𝕏 X", facebook:"Facebook", instagram:"Instagram", linkedin:"LinkedIn", google_review:"Google review", app_store:"App Store"};
 const STATUS = {processing:"Processing", auto_sent:"Auto-replied", sent:"Sent", awaiting_approval:"Needs approval",
   escalated:"Escalated", needs_human:"Needs human", ignored:"Ignored", dismissed:"Dismissed"};
-const EXAMPLES = [
-  ["FAQ", "@DemoBank Saturday ko Clifton branch kitne baje tak khuli hoti hai?"],
-  ["PII", "@DemoBank my card 4111 1111 1111 1111 is blocked, CNIC 35202-1234567-1 please fix"],
-  ["Urdu", "میرا ڈیبٹ کارڈ گم ہو گیا ہے، فوری بلاک کیسے کروں؟"],
-  ["Angry", "@DemoBank 4th time calling your helpline, my salary is stuck for 5 days. Worst bank ever!"],
-  ["Fraud", "Someone took 80,000 from my account via a fake Demo Bank WhatsApp call. I am a widow, please help"],
-];
+let EXAMPLES = [], tenant = null, profile = null, tstatus = {};
 let items = [], sel = null, filter = "all", editing = {};
 
 const $ = id => document.getElementById(id);
 const esc = s => (s ?? "").toString().replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const ago = t => { const s = Math.round(Date.now()/1000 - t); return s < 60 ? s+"s ago" : Math.round(s/60)+"m ago"; };
 const api = (p, o={}) => fetch(p, {headers:{"Content-Type":"application/json"}, ...o}).then(r => r.json());
+const T = p => `/api/t/${encodeURIComponent(tenant)}${p}`;
+const emptyMsg = () => tstatus.has_replay ? "Click “Replay last 30 days” or simulate a post →"
+  : tstatus.socialcrawl_ready ? "Click “Pull real posts” or simulate a post →" : "Simulate a post →";
 
 async function refresh(){
-  const [list, ins, tix] = await Promise.all([api("/api/items"), api("/api/insights"), api("/api/tickets")]);
-  items = list; renderList(); renderInsights(ins); renderTickets(tix);
+  if (!tenant) return;
+  const t = tenant;
+  const [list, ins, tix, st] = await Promise.all([api(T("/items")), api(T("/insights")), api(T("/tickets")), api(T("/status"))]);
+  if (t !== tenant) return;  // switched tenant while loading
+  items = list; tstatus = st; renderUsage(st); renderList(); renderInsights(ins); renderTickets(tix);
   if (sel && !editing[sel]) renderDetail();
 }
 
@@ -158,7 +162,7 @@ function renderList(){
   $("filters").innerHTML = ["all","T0","T1","T2","T3","IGNORE"].map(f =>
     `<span class="chip ${filter===f?"on":""}" onclick="filter='${f}';renderList()">${f==="all"?"All":f} ${counts[f]||0}</span>`).join("");
   const shown = items.filter(i => filter==="all" || tierOf(i)===filter);
-  if (!shown.length){ $("list").innerHTML = `<div class="empty">${items.length?"Nothing in this filter.":"Click “Replay last 30 days” or simulate a post →"}</div>`; return; }
+  if (!shown.length){ $("list").innerHTML = `<div class="empty">${items.length?"Nothing in this filter.":emptyMsg()}</div>`; return; }
   $("list").innerHTML = shown.map(i => {
     const t = tierOf(i);
     return `<div class="item ${sel===i.id?"sel":""}" onclick="select('${i.id}')">
@@ -229,43 +233,81 @@ function renderInsights(s){
     ${s.risk_flags.length?`<h3 class="note">Risk flags</h3>${bars(s.risk_flags.map(([k,v])=>[k.replaceAll("_"," "),v]), s.processed)}`:""}
     <h3 class="note">Languages</h3>${bars(Object.entries(s.languages).map(([k,v])=>[k.replace("_"," "),v]), s.processed)}`;
 }
+function renderUsage(st){
+  const u = st.usage_today || {};
+  $("usage").textContent = `Today: ${u.claude_calls||0} Claude calls · ${u.socialcrawl_credits||0} SocialCrawl credits`;
+}
 function renderTickets(t){
-  if (!t.length) return;
+  if (!t.length){ $("tickets").innerHTML = '<div class="note">No tickets yet.</div>'; return; }
   $("tickets").innerHTML = t.slice(0,15).map(x=>`<div class="ticket"><b>${x.id}</b><span class="tier ${x.tier}">${x.tier}</span>
     <span style="flex:1">${esc(x.title)}</span><span class="note">${x.priority}</span></div>`).join("");
 }
 
-async function replay(){ await api("/api/replay", {method:"POST"}); refresh(); }
+async function replay(){ await api(T("/replay"), {method:"POST"}); refresh(); }
 async function pullReal(){
   const b = $("pullBtn"); b.disabled = true; b.textContent = "Pulling…";
   try {
-    const r = await fetch("/api/ingest/socialcrawl", {method:"POST"}).then(x => x.json());
-    alert(r.detail ? `Pull failed: ${r.detail}` : `${r.queued} new real posts queued.\n\n${(r.notes||[]).join("\n")}`);
+    const r = await fetch(T("/ingest/socialcrawl"), {method:"POST"}).then(x => x.json());
+    alert(r.detail ? `Pull failed: ${r.detail}` : `${r.queued} new real posts queued (${r.credits} SocialCrawl credits).\n\n${(r.notes||[]).join("\n")}`);
   } finally { b.disabled = false; b.textContent = "⇣ Pull real posts"; refresh(); }
 }
-async function resetAll(){ await api("/api/reset", {method:"POST"}); sel=null; editing={}; $("detail").innerHTML='<div class="empty">Select a post to see what the agents did.</div>'; refresh(); }
+async function resetAll(){ if (!confirm(`Clear ${profile?.name||"this tenant"}'s inbox and tickets?`)) return; await api(T("/reset"), {method:"POST"}); sel=null; editing={}; $("detail").innerHTML='<div class="empty">Select a post to see what the agents did.</div>'; refresh(); }
 async function simulate(){
   const text = $("simText").value.trim(); if (!text) return;
-  const r = await api("/api/simulate", {method:"POST", body: JSON.stringify({text, author: $("simAuthor").value, followers: +$("simFollowers").value||0})});
+  const r = await api(T("/simulate"), {method:"POST", body: JSON.stringify({text, author: $("simAuthor").value, followers: +$("simFollowers").value||0})});
   $("simText").value = ""; sel = r.id; await refresh();
 }
 async function approve(id){
   const box = $("replyBox");
-  await api(`/api/items/${id}/approve`, {method:"POST", body: JSON.stringify({reply: box ? box.value : null})});
+  await api(T(`/items/${id}/approve`), {method:"POST", body: JSON.stringify({reply: box ? box.value : null})});
   delete editing[id]; refresh();
 }
-async function act(id, a){ await api(`/api/items/${id}/${a}`, {method:"POST"}); delete editing[id]; refresh(); }
+async function act(id, a){ await api(T(`/items/${id}/${a}`), {method:"POST"}); delete editing[id]; refresh(); }
 
-$("examples").innerHTML = EXAMPLES.map((e,k)=>`<span onclick="$('simText').value=EXAMPLES[${k}][1]">${e[0]}</span>`).join("");
-api("/api/status").then(s => {
-  $("mode").textContent = s.mock_mode ? "OFFLINE MOCK (no Claude)" : `Claude · ${s.model}` + (s.meta_live ? " · FB live" : "");
-  if (s.mock_mode) $("mode").classList.add("warn");
-  if (s.socialcrawl && Object.keys(s.socialcrawl_sources||{}).length){
-    $("pullBtn").style.display = "";
-    $("pullBtn").title = "Read-only via SocialCrawl: " + Object.entries(s.socialcrawl_sources).map(([k,v])=>`${k}: ${v}`).join(", ") + ". Replies are drafted, never posted.";
-  }
+let platform = {};
+async function switchTenant(id){
+  tenant = id; sel = null; editing = {}; items = []; filter = "all";
+  try { localStorage.setItem("tenant", id); } catch(e) {}
+  history.replaceState(null, "", "#t=" + encodeURIComponent(id));
+  $("tenantSel").value = id;
+  $("detail").innerHTML = '<div class="empty">Select a post to see what the agents did.</div>';
+  $("list").innerHTML = '<div class="empty">Loading…</div>';
+  const [p, st] = await Promise.all([api(T("/profile")), api(T("/status"))]);
+  if (id !== tenant) return;
+  profile = p; tstatus = st;
+  document.documentElement.style.setProperty("--brand", p.color);
+  document.documentElement.style.setProperty("--brand2", p.color);
+  $("logo").textContent = p.short_name || p.name.slice(0,2).toUpperCase();
+  $("brandTitle").textContent = `${p.name} · Social Care Agent`;
+  document.title = `${p.name} · Social Care Agent`;
+  EXAMPLES = p.examples || [];
+  $("examples").innerHTML = EXAMPLES.map((e,k)=>`<span onclick="$('simText').value=EXAMPLES[${k}][1]">${esc(e[0])}</span>`).join("");
+  $("simText").placeholder = p.placeholder || "Type a customer post";
+  $("replayBtn").style.display = st.has_replay ? "" : "none";
+  const src = st.socialcrawl_sources || {};
+  $("pullBtn").style.display = st.socialcrawl_ready ? "" : "none";
+  $("pullBtn").title = "Read-only via SocialCrawl: " + Object.entries(src).map(([k,v])=>`${k}: ${v}`).join(", ") + ". Replies are drafted, never posted.";
+  $("mode").textContent = platform.mock_mode ? "OFFLINE MOCK (no Claude)" : `Claude · ${platform.model}` + (st.meta_live ? " · FB live" : "");
+  refresh();
+}
+
+(async () => {
+  const [st, list] = await Promise.all([api("/api/status"), api("/api/tenants")]);
+  platform = st;
+  if (st.mock_mode) $("mode").classList.add("warn");
+  $("tenantSel").innerHTML = list.map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join("");
+  let want = (location.hash.match(/t=([^&]+)/) || [])[1];
+  if (want) want = decodeURIComponent(want);
+  if (!want) { try { want = localStorage.getItem("tenant"); } catch(e) {} }
+  if (!list.some(t => t.id === want)) want = list[0]?.id;
+  if (want) await switchTenant(want);
+})();
+window.addEventListener("hashchange", () => {
+  const id = decodeURIComponent((location.hash.match(/t=([^&]+)/) || [])[1] || "");
+  if (id && id !== tenant && [...$("tenantSel").options].some(o => o.value === id)) switchTenant(id);
 });
-refresh(); setInterval(refresh, 1500);
+setInterval(refresh, 1500);
+
 </script>
 </body>
 </html>
