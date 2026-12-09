@@ -1,26 +1,5 @@
 """Tenant isolation and core flows, run offline (MOCK_MODE=1, temporary database)."""
-import importlib
-import os
 import time
-
-import pytest
-from fastapi.testclient import TestClient
-
-
-@pytest.fixture()
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("MOCK_MODE", "1")
-    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "test.db"))
-    monkeypatch.delenv("SOCIALCRAWL_API_KEY", raising=False)
-    from app import agents, db, main, socialcrawl
-    for m in (db, agents, socialcrawl, main):
-        importlib.reload(m)
-    db._conn = None
-    with TestClient(main.app) as c:
-        yield c
-    if db._conn:
-        db._conn.close()
-        db._conn = None
 
 
 def _wait(c, tid, n):

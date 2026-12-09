@@ -12,7 +12,6 @@ import asyncio
 import json
 import os
 import time
-import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
 from typing import Optional
@@ -21,7 +20,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from . import agents, db, meta, socialcrawl, tenants
+from . import agents, db, meta, plans, scheduler, secrets_store, service, socialcrawl, tenants
 from .presets import PRESETS
 
 ROOT = db.ROOT
@@ -35,7 +34,10 @@ async def lifespan(_app: FastAPI):
     db.conn()
     tenants.seed()
     db.fail_stuck_items()
+    task = asyncio.create_task(scheduler.loop()) if scheduler.enabled() else None
     yield
+    if task:
+        task.cancel()
 
 
 app = FastAPI(title="Social Care Agent", lifespan=lifespan)
@@ -46,121 +48,6 @@ def current_tenant(tenant_id: str) -> dict:
     if not t:
         raise HTTPException(404, "Unknown tenant")
     return t
-
-
-# --------------------------------------------------------------------------- #
-# Processing
-# --------------------------------------------------------------------------- #
-def _new_item(tenant: dict, post: dict) -> dict:
-    item = {
-        "id": uuid.uuid4().hex[:12], "tenant_id": tenant["id"], "received_at": time.time(), "status": "processing",
-        "platform": post.get("platform", "facebook"), "author": post.get("author", "Unknown"),
-        "followers": int(post.get("followers", 0)), "text": post["text"],
-        "external_id": post.get("external_id"), "live": post.get("live", False),
-        "trace": [], "result": None, "handled_at": None, "ticket": None, "error": None,
-        "sent_reply": None, "hidden": False,
-        # set for posts pulled from a read-only source (SocialCrawl): nothing is posted back
-        "source": post.get("source"), "source_key": post.get("source_key"), "source_url": post.get("source_url"),
-        "in_reply_to": post.get("in_reply_to"),
-    }
-    db.save_item(item)
-    return item
-
-
-def _log(item: dict):
-    def log(step: str, detail: str):
-        item["trace"].append({"t": round(time.time() - item["received_at"], 2), "step": step, "detail": detail})
-        db.save_item(item)
-    return log
-
-
-def _live(item: dict) -> bool:
-    return bool(item["live"] and item["external_id"] and meta.enabled() and meta.AUTO_POST)
-
-
-async def _hide_if_flagged(item: dict):
-    """Hide a post that exposes sensitive data or comes from a scam account.
-
-    This is protective, not a reply, so it happens at every tier: a T3 impersonation
-    post must not stay visible while it waits for a person.
-    """
-    draft = (item["result"] or {}).get("draft") or {}
-    if item["hidden"] or not draft.get("hide_original_post"):
-        return
-    if item.get("source") == "socialcrawl":
-        _log(item)("hide", "Should be hidden, but this is a read-only source: a person must hide it on the platform")
-        return
-    if _live(item):
-        await meta.hide(item["external_id"])
-        _log(item)("hide", "Post hidden on Facebook Page")
-    else:
-        _log(item)("hide", "Post hidden (simulated)")
-    item["hidden"] = True
-
-
-async def _publish(item: dict, reply: str):
-    """Post the reply on the live channel, if this item came from one."""
-    await _hide_if_flagged(item)
-    if _live(item):
-        if reply:
-            await meta.reply(item["external_id"], reply)
-        _log(item)("publish", "Posted to Facebook Page")
-    elif item.get("source") == "socialcrawl":
-        _log(item)("publish", "Not posted: read-only source (SocialCrawl). Reply is drafted only")
-    else:
-        _log(item)("publish", "Simulated post (replay / no live channel)")
-    item["sent_reply"] = reply
-
-
-async def process(tenant: dict, item: dict):
-    log = _log(item)
-    post = {k: item[k] for k in ("platform", "author", "followers", "text", "in_reply_to")}
-    usage = lambda metric, amount: db.add_usage(tenant["id"], metric, amount)  # noqa: E731
-    try:
-        result = await agents.run_pipeline_limited(post, log, tenant, usage)
-    except Exception as e:  # noqa: BLE001 - any failure goes to a human
-        item.update(status="needs_human", error=str(e), handled_at=time.time())
-        log("error", f"{type(e).__name__}: {e}. Routed to human queue.")
-        return
-    item["result"] = result
-    tier = result["final_tier"]
-    draft = result.get("draft") or {}
-
-    if draft.get("create_ticket"):
-        ticket = db.create_ticket(tenant["id"], tenant.get("ticket_prefix") or "TK", {
-            "item_id": item["id"], "title": draft.get("ticket_title") or result["triage"]["summary"],
-            "category": result["triage"]["category"], "tier": tier, "priority": result["triage"]["urgency"],
-            "status": "open",
-        })
-        item["ticket"] = ticket["id"]
-        log("crm", f"Ticket {ticket['id']} created")
-
-    if tier != "IGNORE":
-        try:
-            await _hide_if_flagged(item)
-        except Exception as e:  # noqa: BLE001 - a failed hide must not stop routing
-            log("hide", f"Hide failed: {type(e).__name__}: {e}. A person must hide it.")
-
-    if tier == "IGNORE":
-        item["status"] = "ignored"
-    elif tier in ("T0", "T1"):
-        await _publish(item, result["final_reply"])
-        item["status"] = "auto_sent"
-    elif tier == "T2":
-        item["status"] = "awaiting_approval"
-    else:
-        item["status"] = "escalated"
-    item["handled_at"] = time.time()
-    db.save_item(item)
-
-
-async def _process_many(tenant: dict, posts: list[dict], stagger: float):
-    tasks = []
-    for p in posts:
-        item = _new_item(tenant, p)
-        tasks.append(asyncio.create_task(process(tenant, item)))
-        await asyncio.sleep(stagger)
-    await asyncio.gather(*tasks)
 
 
 # --------------------------------------------------------------------------- #
@@ -179,7 +66,8 @@ def _summary(t: dict) -> dict:
 def platform_status():
     return {"model": agents.MODEL, "mock_mode": agents.MOCK_MODE,
             "meta_live": meta.enabled(), "meta_tenant": META_TENANT, "socialcrawl": socialcrawl.enabled(),
-            "industries": {k: v["label"] for k, v in PRESETS.items()}}
+            "scheduler": scheduler.enabled(), "industries": {k: v["label"] for k, v in PRESETS.items()},
+            "plans": plans.PLANS}
 
 
 @app.get("/api/tenants")
@@ -221,6 +109,8 @@ class ProfileUpdate(BaseModel):
     examples: Optional[list[tuple[str, str]]] = None
     policy: Optional[str] = None
     knowledge_base: Optional[str] = None
+    daily_claude_calls_limit: Optional[int] = None
+    daily_socialcrawl_credits_limit: Optional[int] = None
 
 
 @app.put("/api/t/{tenant_id}/profile")
@@ -235,47 +125,76 @@ def update_profile(body: ProfileUpdate, tenant: dict = Depends(current_tenant)):
     return updated
 
 
+def _job_view(tenant: dict) -> dict:
+    job = db.get_job(tenant["id"], "socialcrawl")
+    return {k: job[k] for k in ("enabled", "interval_min", "next_run_at", "last_run_at", "last_status", "failures")} | {
+        "effective_interval_min": scheduler.effective_interval(tenant, job),
+        "min_interval_min": plans.plan_of(tenant)["min_poll_minutes"]}
+
+
 @app.get("/api/t/{tenant_id}/status")
 def tenant_status(tenant: dict = Depends(current_tenant)):
-    sc = socialcrawl.configured(db.get_source(tenant["id"], "socialcrawl"))
-    return {"socialcrawl_sources": sc, "socialcrawl_ready": socialcrawl.enabled() and bool(sc),
+    cfg = db.get_source(tenant["id"], "socialcrawl")
+    u = plans.usage(tenant["id"])
+    return {"socialcrawl_sources": socialcrawl.configured(cfg), "socialcrawl_ready": service.socialcrawl_ready(tenant["id"]),
+            "socialcrawl_own_key": bool(cfg.get("api_key_enc")),
             "meta_live": meta.enabled() and tenant["id"] == META_TENANT,
             "has_replay": bool(tenants.replay_path(tenant["id"])),
-            "usage_today": db.usage_totals(tenant["id"], time.strftime("%Y-%m-%d", time.gmtime())),
-            "usage_total": db.usage_totals(tenant["id"])}
+            "usage_today": u["today"], "usage_month": u["month"], "caps": plans.caps(tenant),
+            "plan": plans.plan_of(tenant)["label"], "schedule": _job_view(tenant)}
 
 
 class SocialCrawlSource(BaseModel):
     x_handle: str = ""
     facebook_page: str = ""
     linkedin_company: str = ""
+    api_key: Optional[str] = None  # tenant's own key: None = keep, "" = remove, else replace
 
 
 @app.put("/api/t/{tenant_id}/sources/socialcrawl")
 def set_socialcrawl_source(body: SocialCrawlSource, tenant: dict = Depends(current_tenant)):
-    cfg = {k: v.strip() for k, v in body.model_dump().items() if v.strip()}
+    old = db.get_source(tenant["id"], "socialcrawl")
+    cfg = {k: getattr(body, k).strip() for k in socialcrawl.ACCOUNT_FIELDS.values() if getattr(body, k).strip()}
+    if body.api_key is None:
+        if old.get("api_key_enc"):
+            cfg["api_key_enc"] = old["api_key_enc"]
+    elif body.api_key.strip():
+        cfg["api_key_enc"] = secrets_store.encrypt(body.api_key.strip())
     db.save_source(tenant["id"], "socialcrawl", cfg)
-    db.audit(tenant["id"], OPERATOR, "source_updated", "socialcrawl: " + json.dumps(cfg))
-    return cfg
+    shown = {k: v for k, v in cfg.items() if k != "api_key_enc"}
+    key_note = "" if body.api_key is None else ("; own API key removed" if not body.api_key.strip() else "; own API key set")
+    db.audit(tenant["id"], OPERATOR, "source_updated", "socialcrawl: " + json.dumps(shown) + key_note)
+    return shown | {"own_key": bool(cfg.get("api_key_enc"))}
+
+
+class Schedule(BaseModel):
+    enabled: bool
+    interval_min: int = 60
+
+
+@app.put("/api/t/{tenant_id}/schedule")
+def set_schedule(body: Schedule, tenant: dict = Depends(current_tenant)):
+    job = db.get_job(tenant["id"], "socialcrawl")
+    minimum = plans.plan_of(tenant)["min_poll_minutes"]
+    if body.interval_min < minimum:
+        raise HTTPException(422, f"The {plans.plan_of(tenant)['label']} plan allows pulls every {minimum} minutes at most")
+    if body.enabled and not service.socialcrawl_ready(tenant["id"]):
+        raise HTTPException(422, "Connect an account and an API key before turning on scheduled pulls")
+    job.update(enabled=body.enabled, interval_min=body.interval_min, failures=0,
+               next_run_at=time.time() if body.enabled else None)
+    db.save_job(job)
+    db.audit(tenant["id"], OPERATOR, "schedule_updated",
+             f"{'on' if body.enabled else 'off'}, every {body.interval_min} min")
+    return _job_view(tenant)
 
 
 @app.post("/api/t/{tenant_id}/ingest/socialcrawl")
-async def ingest_socialcrawl(bg: BackgroundTasks, platforms: Optional[str] = None,
-                             tenant: dict = Depends(current_tenant)):
+async def ingest_socialcrawl(platforms: Optional[str] = None, tenant: dict = Depends(current_tenant)):
     """Pull new real public posts/comments (read-only) and run them through the agents."""
-    tid = tenant["id"]
-    cfg = db.get_source(tid, "socialcrawl")
     try:
-        res = await socialcrawl.pull(cfg, platforms.split(",") if platforms else None,
-                                     is_seen=lambda key: bool(db.seen_source_keys(tid, [key])))
-    except socialcrawl.SocialCrawlError as e:
+        return await service.pull_socialcrawl(tenant, OPERATOR, platforms.split(",") if platforms else None)
+    except (socialcrawl.SocialCrawlError, service.PullRefused) as e:
         raise HTTPException(400, str(e))
-    if res["config"] != cfg:
-        db.save_source(tid, "socialcrawl", res["config"])  # keep resolved ids, so the next pull skips the lookup
-    db.add_usage(tid, "socialcrawl_credits", res["credits"])
-    db.audit(tid, OPERATOR, "socialcrawl_pull", f"{len(res['items'])} new, {res['credits']} credits; " + "; ".join(res["notes"]))
-    bg.add_task(_process_many, tenant, res["items"], 0.3)
-    return {"queued": len(res["items"]), "notes": res["notes"], "credits": res["credits"]}
 
 
 @app.get("/api/t/{tenant_id}/items")
@@ -290,7 +209,7 @@ async def replay(bg: BackgroundTasks, stagger: float = 0.6, tenant: dict = Depen
         raise HTTPException(404, "This tenant has no replay data")
     posts = json.loads(path.read_text(encoding="utf-8"))
     db.audit(tenant["id"], OPERATOR, "replay", f"{len(posts)} sample posts")
-    bg.add_task(_process_many, tenant, posts, stagger)
+    bg.add_task(service.process_many, tenant, posts, stagger)
     return {"queued": len(posts)}
 
 
@@ -310,8 +229,8 @@ class SimulatedPost(BaseModel):
 
 @app.post("/api/t/{tenant_id}/simulate")
 async def simulate(p: SimulatedPost, bg: BackgroundTasks, tenant: dict = Depends(current_tenant)):
-    item = _new_item(tenant, p.model_dump())
-    bg.add_task(process, tenant, item)
+    item = service.new_item(tenant, p.model_dump())
+    bg.add_task(service.process, tenant, item)
     return {"id": item["id"]}
 
 
@@ -327,7 +246,7 @@ def _get(tenant: dict, item_id: str) -> dict:
 
 
 def _human(tenant: dict, item: dict, action: str, detail: str):
-    _log(item)("human", detail)
+    service.logger(item)("human", detail)
     db.audit(tenant["id"], OPERATOR, action, detail, item["id"])
 
 
@@ -337,7 +256,7 @@ async def approve(item_id: str, body: Approval, tenant: dict = Depends(current_t
     reply = body.reply if body.reply is not None else (item["result"] or {}).get("final_reply", "")
     edited = body.reply is not None and body.reply != (item["result"] or {}).get("final_reply")
     _human(tenant, item, "approve", "Approved" + (" with edits" if edited else ""))
-    await _publish(item, reply)
+    await service.publish(item, reply)
     item["status"] = "sent"
     db.save_item(item)
     return item
@@ -414,6 +333,6 @@ async def meta_event(request: Request, bg: BackgroundTasks):
         raise HTTPException(503, "META_TENANT is not a known tenant")
     body = await request.json()
     for post in meta.parse_feed_webhook(body):
-        item = _new_item(tenant, post)
-        bg.add_task(process, tenant, item)
+        item = service.new_item(tenant, post)
+        bg.add_task(service.process, tenant, item)
     return {"ok": True}

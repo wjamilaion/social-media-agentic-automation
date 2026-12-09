@@ -21,7 +21,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 
-BASE = "https://www.socialcrawl.dev/v1"
+BASE = os.getenv("SOCIALCRAWL_BASE") or "https://www.socialcrawl.dev/v1"  # override only for local testing
 API_KEY = os.getenv("SOCIALCRAWL_API_KEY", "")
 POSTS_PER_ACCOUNT = int(os.getenv("SOCIALCRAWL_POSTS_PER_ACCOUNT", "2"))  # brand posts to read comments under
 MAX_ITEMS_PER_SOURCE = int(os.getenv("SOCIALCRAWL_MAX_ITEMS_PER_SOURCE", "8"))
@@ -143,21 +143,22 @@ class _Pull:
 
 
 async def pull(cfg: dict, platforms: Optional[list[str]] = None,
-               is_seen: Callable[[str], bool] = lambda key: False) -> dict:
+               is_seen: Callable[[str], bool] = lambda key: False, api_key: Optional[str] = None) -> dict:
     """Fetch new public posts/comments for one tenant's accounts.
 
     Returns {"items", "notes" (one line per source), "credits", "config" (cfg with any
     resolved ids filled in, to save back so the next pull skips the lookup)}.
     """
-    if not enabled():
-        raise SocialCrawlError("SOCIALCRAWL_API_KEY is not set")
+    api_key = api_key or API_KEY
+    if not api_key:
+        raise SocialCrawlError("No SocialCrawl API key: set SOCIALCRAWL_API_KEY or the tenant's own key")
     accounts = configured(cfg)
     want = [p for p in (platforms or list(ACCOUNT_FIELDS)) if p in accounts]
     if not want:
         raise SocialCrawlError("No accounts configured for the requested platforms")
-    cfg = dict(cfg)
+    cfg = {k: v for k, v in cfg.items() if k != "api_key_enc"}
 
-    async with httpx.AsyncClient(timeout=60, headers={"x-api-key": API_KEY}) as c:
+    async with httpx.AsyncClient(timeout=60, headers={"x-api-key": api_key}) as c:
         run = _Pull(c, is_seen)
 
         async def linkedin() -> list[dict]:
@@ -190,3 +191,7 @@ async def pull(cfg: dict, platforms: Optional[list[str]] = None,
             items.extend(res)
             notes.append(f"{name}: {len(res)} new")
     return {"items": items, "notes": notes, "credits": run.credits, "config": cfg}
+
+
+def failed_everywhere(notes: list[str]) -> bool:
+    return bool(notes) and all(": failed (" in n for n in notes)

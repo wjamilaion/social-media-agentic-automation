@@ -39,6 +39,17 @@ class TenantProfile(BaseModel):
     policy: str = ""
     knowledge_base: str = ""
     has_replay: bool = False
+    plan: str = "trial"
+    daily_claude_calls_limit: int = Field(default=0, ge=0)
+    daily_socialcrawl_credits_limit: int = Field(default=0, ge=0)
+
+    @field_validator("plan")
+    @classmethod
+    def _plan(cls, v: str) -> str:
+        from .plans import PLANS
+        if v not in PLANS:
+            raise ValueError(f"plan must be one of {', '.join(PLANS)}")
+        return v
 
     @field_validator("id")
     @classmethod

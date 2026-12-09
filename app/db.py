@@ -52,6 +52,12 @@ CREATE TABLE IF NOT EXISTS usage (
   day TEXT NOT NULL, metric TEXT NOT NULL, amount INTEGER NOT NULL,
   PRIMARY KEY (tenant_id, day, metric)
 );
+CREATE TABLE IF NOT EXISTS pull_jobs (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, interval_min INTEGER NOT NULL DEFAULT 60,
+  next_run_at REAL, last_run_at REAL, last_status TEXT, failures INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (tenant_id, kind)
+);
 """
 
 _lock = threading.RLock()
@@ -203,3 +209,41 @@ def usage_totals(tenant_id: str, since_day: Optional[str] = None) -> dict[str, i
     rows = _q("SELECT metric, SUM(amount) AS total FROM usage WHERE tenant_id = ? AND day >= ? GROUP BY metric",
               (tenant_id, since_day or "0000"))
     return {r["metric"]: r["total"] for r in rows}
+
+
+def usage_by_day(tenant_id: str, since_day: str) -> list[dict]:
+    rows = _q("SELECT day, metric, amount FROM usage WHERE tenant_id = ? AND day >= ? ORDER BY day",
+              (tenant_id, since_day))
+    return [dict(r) for r in rows]
+
+
+# --------------------------------------------------------------------------- #
+# Scheduled pulls
+# --------------------------------------------------------------------------- #
+_JOB_DEFAULT = {"enabled": False, "interval_min": 60, "next_run_at": None, "last_run_at": None,
+                "last_status": None, "failures": 0}
+
+
+def get_job(tenant_id: str, kind: str) -> dict:
+    r = _one("SELECT * FROM pull_jobs WHERE tenant_id = ? AND kind = ?", (tenant_id, kind))
+    job = {**_JOB_DEFAULT, "tenant_id": tenant_id, "kind": kind}
+    if r:
+        job.update(dict(r))
+        job["enabled"] = bool(job["enabled"])
+    return job
+
+
+def save_job(job: dict) -> None:
+    _x("""INSERT INTO pull_jobs (tenant_id, kind, enabled, interval_min, next_run_at, last_run_at, last_status, failures)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(tenant_id, kind) DO UPDATE SET enabled = excluded.enabled, interval_min = excluded.interval_min,
+          next_run_at = excluded.next_run_at, last_run_at = excluded.last_run_at,
+          last_status = excluded.last_status, failures = excluded.failures""",
+       (job["tenant_id"], job["kind"], int(bool(job["enabled"])), int(job["interval_min"]), job.get("next_run_at"),
+        job.get("last_run_at"), job.get("last_status"), int(job.get("failures") or 0)))
+
+
+def due_jobs(now: float) -> list[dict]:
+    rows = _q("SELECT tenant_id, kind FROM pull_jobs WHERE enabled = 1 AND (next_run_at IS NULL OR next_run_at <= ?)",
+              (now,))
+    return [get_job(r["tenant_id"], r["kind"]) for r in rows]
