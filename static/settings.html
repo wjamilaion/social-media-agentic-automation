@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings · Social Care Agent</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Nastaliq+Urdu:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/common.css">
+<style>
+  header{display:flex;align-items:center;gap:12px;padding:12px 22px;background:var(--brand);color:#fff;flex-wrap:wrap}
+  header h1{font-size:17px;margin:0;font-weight:600}
+  header a{color:#fff;font-size:13px}
+  header .sp{flex:1}
+  header select{width:auto;background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.5);font-weight:600}
+  header select option{color:var(--ink)}
+  .wrap{display:grid;grid-template-columns:220px 1fr;gap:16px;padding:16px 22px;max-width:1200px;margin:0 auto}
+  nav{display:flex;flex-direction:column;gap:2px}
+  nav button{background:transparent;text-align:left;color:var(--ink);font-weight:500}
+  nav button.on{background:var(--accent);color:var(--brand);font-weight:600}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:16px}
+  .card h2{font-size:15px;margin:0 0 4px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
+  .md{font-family:ui-monospace,Menlo,monospace;font-size:13px;min-height:340px;line-height:1.5}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--muted);font-weight:600;font-size:12px}
+  td select{width:auto;padding:4px 8px}
+  .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#f2f4f7}
+  .pill.ok{background:#dcfce7;color:#166534} .pill.bad{background:#fee2e2;color:#991b1b}
+  .meter{height:8px;background:#f2f4f7;border-radius:4px;overflow:hidden;margin:4px 0 10px}
+  .meter div{height:100%;background:var(--brand2)} .meter div.hot{background:var(--bad)}
+  .check{display:flex;gap:8px;align-items:center;font-size:14px;margin-top:12px} .check input{width:auto}
+  [hidden]{display:none!important}
+  @media (max-width: 760px){ .wrap{grid-template-columns:1fr;padding:12px 16px} nav{flex-direction:row;overflow-x:auto} nav button{white-space:nowrap} .grid{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Settings</h1>
+  <select id="tenantSel" onchange="switchTenant(this.value)" aria-label="Tenant"></select>
+  <div class="sp"></div>
+  <span id="whoami" style="font-size:12px"></span>
+  <a href="/" id="backLink">← Inbox</a>
+  <a href="#" onclick="signOut();return false">Sign out</a>
+</header>
+
+<div class="wrap">
+  <nav id="nav"></nav>
+  <main>
+    <!-- Brand -->
+    <section data-tab="brand" data-role="admin" hidden>
+      <div class="card">
+        <h2>Brand</h2>
+        <div class="note">How the agents present this brand. Changes apply to the next post processed.</div>
+        <div class="grid">
+          <div><label for="b_name">Brand name</label><input id="b_name"></div>
+          <div><label for="b_industry">Industry preset</label><select id="b_industry"></select></div>
+          <div><label for="b_short">Logo initials (max 3)</label><input id="b_short" maxlength="3"></div>
+          <div><label for="b_color">Brand colour</label><input id="b_color" type="color" style="height:38px;padding:2px"></div>
+          <div><label for="b_sign">Sign-off</label><input id="b_sign"></div>
+          <div><label for="b_sign_ur">Sign-off in Urdu</label><input id="b_sign_ur" dir="rtl" style="font-family:'Noto Nastaliq Urdu',serif"></div>
+          <div><label for="b_prefix">Ticket prefix</label><input id="b_prefix" maxlength="6"></div>
+          <div><label for="b_reach">High-reach author (followers)</label><input id="b_reach" type="number" min="0"></div>
+        </div>
+        <label for="b_desc">Description (told to the agents)</label><textarea id="b_desc" rows="2"></textarea>
+        <label for="b_lang">Customer languages</label><input id="b_lang">
+        <label for="b_ph">Live-test placeholder</label><input id="b_ph">
+        <label for="b_ex">Live-test examples, one per line: <code>Label | post text</code></label><textarea id="b_ex" rows="5"></textarea>
+        <div class="row"><button class="btn pri" onclick="saveBrand()">Save brand</button><span class="err" id="brandErr"></span></div>
+      </div>
+    </section>
+
+    <!-- Policy & KB -->
+    <section data-tab="knowledge" data-role="admin" hidden>
+      <div class="card">
+        <h2>Policy</h2>
+        <div class="note">Voice, hard rules for public replies, and what must always go to a person.</div>
+        <textarea id="k_policy" class="md"></textarea>
+      </div>
+      <div class="card">
+        <h2>Knowledge base</h2>
+        <div class="note">The only facts the agents may quote. Anything not here is answered with "the team will look into it privately".</div>
+        <textarea id="k_kb" class="md"></textarea>
+        <div class="row"><button class="btn pri" onclick="saveKnowledge()">Save policy and knowledge base</button><span class="err" id="kErr"></span></div>
+      </div>
+    </section>
+
+    <!-- Accounts & schedule -->
+    <section data-tab="accounts" data-role="admin" hidden>
+      <div class="card">
+        <h2>Connected accounts (SocialCrawl, read-only)</h2>
+        <div class="note">Public posts and comments are read from these accounts. Replies are drafted in the inbox and never posted.</div>
+        <div class="grid">
+          <div><label for="a_x">X handle</label><input id="a_x" placeholder="@brand"></div>
+          <div><label for="a_fb">Facebook Page (URL or username)</label><input id="a_fb"></div>
+          <div><label for="a_li">LinkedIn company (id, slug or Page URL)</label><input id="a_li" placeholder="linkedin.com/company/…"></div>
+          <div>
+            <label for="a_key">Own SocialCrawl API key <span id="keyState" class="pill"></span></label>
+            <input id="a_key" type="password" autocomplete="off" placeholder="Leave empty to keep the current setting">
+          </div>
+        </div>
+        <div class="note" id="keyNote" style="margin-top:6px"></div>
+        <div class="row">
+          <button class="btn pri" onclick="saveAccounts()">Save accounts</button>
+          <button class="btn danger" id="removeKey" onclick="saveAccounts(true)">Remove own key</button>
+          <span class="err" id="aErr"></span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Scheduled pulls</h2>
+        <div class="note" id="schedNote"></div>
+        <label class="check"><input type="checkbox" id="s_on"> Pull new posts automatically</label>
+        <label for="s_int">Every (minutes)</label><input id="s_int" type="number" min="1" style="max-width:160px">
+        <div class="row"><button class="btn pri" onclick="saveSchedule()">Save schedule</button>
+          <button class="btn sec" id="pullNow" onclick="pullNow()">Pull now</button><span class="err" id="sErr"></span></div>
+        <table style="margin-top:14px"><tbody id="schedState"></tbody></table>
+      </div>
+    </section>
+
+    <!-- Members -->
+    <section data-tab="members" data-role="admin" hidden>
+      <div class="card">
+        <h2>Members</h2>
+        <div class="note">Viewer: reads the inbox. Agent: also approves, escalates, dismisses, sends test posts and pulls. Admin: also changes settings and members.</div>
+        <table style="margin-top:10px"><thead><tr><th>Email</th><th>Name</th><th>Role</th><th></th></tr></thead><tbody id="mRows"></tbody></table>
+      </div>
+      <div class="card">
+        <h2>Add a member</h2>
+        <div class="grid">
+          <div><label for="m_email">Email</label><input id="m_email" type="email"></div>
+          <div><label for="m_role">Role</label><select id="m_role"><option value="viewer">Viewer</option><option value="agent" selected>Agent</option><option value="admin">Admin</option></select></div>
+          <div><label for="m_name">Name</label><input id="m_name"></div>
+          <div><label for="m_pw">First password (only for a new account, 10+ characters)</label><input id="m_pw" type="password" autocomplete="new-password"></div>
+        </div>
+        <div class="row"><button class="btn pri" onclick="addMember()">Add member</button><span class="err" id="mErr"></span></div>
+      </div>
+    </section>
+
+    <!-- Plan & usage (filled by Phase 4) -->
+    <section data-tab="plan" data-role="admin" hidden>
+      <div class="card"><h2>Plan and usage</h2><div id="planBody" class="note">Loading…</div></div>
+    </section>
+
+    <!-- Audit -->
+    <section data-tab="audit" data-role="admin" hidden>
+      <div class="card">
+        <h2>Audit log</h2>
+        <div class="row" style="margin-top:4px"><a id="auditCsv" class="btn sec" href="#" download hidden>Download CSV</a></div>
+        <table style="margin-top:10px"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Detail</th></tr></thead><tbody id="auditRows"></tbody></table>
+      </div>
+    </section>
+
+    <!-- New tenant -->
+    <section data-tab="newtenant" data-role="superadmin" hidden>
+      <div class="card">
+        <h2>New tenant</h2>
+        <div class="note">Creates an empty tenant. Add its brand, policy, knowledge base and members afterwards.</div>
+        <div class="grid">
+          <div><label for="n_id">Tenant id (lowercase, dashes)</label><input id="n_id" placeholder="acme-telecom"></div>
+          <div><label for="n_name">Brand name</label><input id="n_name"></div>
+          <div><label for="n_ind">Industry preset</label><select id="n_ind"></select></div>
+          <div><label for="n_plan">Plan</label><select id="n_plan"></select></div>
+        </div>
+        <div class="row"><button class="btn pri" onclick="createTenant()">Create tenant</button><span class="err" id="nErr"></span></div>
+      </div>
+    </section>
+
+    <!-- My account -->
+    <section data-tab="account" data-role="any" hidden>
+      <div class="card">
+        <h2>My account</h2>
+        <div class="note" id="acctInfo"></div>
+        <div class="grid">
+          <div><label for="p_cur">Current password</label><input id="p_cur" type="password" autocomplete="current-password"></div>
+          <div><label for="p_new">New password (10+ characters)</label><input id="p_new" type="password" autocomplete="new-password"></div>
+        </div>
+        <div class="row"><button class="btn pri" onclick="changePassword()">Change password</button><span class="err" id="pErr"></span></div>
+        <div class="note" style="margin-top:8px">Changing your password signs you out on other devices.</div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script src="/static/common.js"></script>
+<script>
+const TABS = [["brand","Brand"],["knowledge","Policy & knowledge"],["accounts","Accounts & schedule"],["members","Members"],
+              ["plan","Plan & usage"],["audit","Audit log"],["newtenant","New tenant"],["account","My account"]];
+let me = null, platform = null, tenant = null, profile = null, tab = null;
+const T = p => `/api/t/${encodeURIComponent(tenant)}${p}`;
+const fmt = t => t ? new Date(t * 1000).toLocaleString() : "–";
+const isAdmin = () => me?.is_superadmin || me?.roles?.[tenant] === "admin";
+
+function allowed(section){
+  const need = section.dataset.role;
+  return need === "any" || (need === "superadmin" ? me.is_superadmin : (need === "admin" ? isAdmin() : true));
+}
+
+function showTab(name){
+  const sections = [...document.querySelectorAll("section[data-tab]")];
+  const ok = sections.filter(allowed).map(s => s.dataset.tab);
+  if (!ok.includes(name)) name = ok[0];
+  tab = name;
+  sections.forEach(s => s.hidden = s.dataset.tab !== name || !allowed(s));
+  $("nav").innerHTML = TABS.filter(([k]) => ok.includes(k))
+    .map(([k, l]) => `<button class="${k===name?"on":""}" onclick="showTab('${k}')">${l}</button>`).join("");
+  history.replaceState(null, "", `#t=${encodeURIComponent(tenant||"")}&tab=${name}`);
+  load(name).catch(e => toast(e.message, true));
+}
+
+async function load(name){
+  if (name === "brand" || name === "knowledge") fillProfile();
+  if (name === "accounts") await loadAccounts();
+  if (name === "members") await loadMembers();
+  if (name === "plan" && typeof loadPlan === "function") await loadPlan();
+  if (name === "audit") await loadAudit();
+  if (name === "account") $("acctInfo").textContent = `Signed in as ${me.email}${me.is_superadmin ? " (platform admin)" : ""}.`;
+}
+
+async function switchTenant(id){
+  tenant = id; $("tenantSel").value = id; lsSet("tenant", id);
+  $("backLink").href = "/#t=" + encodeURIComponent(id);
+  profile = await api(T("/profile"));
+  document.documentElement.style.setProperty("--brand", profile.color);
+  document.documentElement.style.setProperty("--brand2", profile.color);
+  $("title").textContent = `${profile.name} · Settings`;
+  showTab(tab);
+}
+
+// ---- Brand & knowledge ----
+function fillProfile(){
+  const p = profile;
+  $("b_name").value = p.name; $("b_short").value = p.short_name || ""; $("b_color").value = p.color;
+  $("b_sign").value = p.sign_off || ""; $("b_sign_ur").value = p.sign_off_urdu || ""; $("b_prefix").value = p.ticket_prefix || "";
+  $("b_reach").value = p.high_reach_followers; $("b_desc").value = p.description || ""; $("b_lang").value = p.languages || "";
+  $("b_ph").value = p.placeholder || ""; $("b_ex").value = (p.examples || []).map(e => `${e[0]} | ${e[1]}`).join("\n");
+  $("b_industry").innerHTML = Object.entries(platform.industries).map(([k, l]) => `<option value="${k}" ${k===p.industry?"selected":""}>${esc(l)}</option>`).join("");
+  $("k_policy").value = p.policy || ""; $("k_kb").value = p.knowledge_base || "";
+}
+async function saveProfile(changes, errId, okMsg){
+  $(errId).textContent = "";
+  try { profile = {...profile, ...await post(T("/profile"), changes, "PUT")}; toast(okMsg); }
+  catch(e) { $(errId).textContent = e.message; }
+}
+function saveBrand(){
+  const examples = $("b_ex").value.split("\n").map(l => l.split("|")).filter(p => p.length >= 2 && p[0].trim())
+    .map(([l, ...t]) => [l.trim(), t.join("|").trim()]);
+  return saveProfile({name: $("b_name").value, short_name: $("b_short").value, color: $("b_color").value,
+    industry: $("b_industry").value, sign_off: $("b_sign").value, sign_off_urdu: $("b_sign_ur").value,
+    ticket_prefix: $("b_prefix").value, high_reach_followers: +$("b_reach").value || 0, description: $("b_desc").value,
+    languages: $("b_lang").value, placeholder: $("b_ph").value, examples}, "brandErr", "Brand saved");
+}
+function saveKnowledge(){ return saveProfile({policy: $("k_policy").value, knowledge_base: $("k_kb").value}, "kErr", "Policy and knowledge base saved"); }
+
+// ---- Accounts & schedule ----
+async function loadAccounts(){
+  const [src, st] = await Promise.all([api(T("/sources/socialcrawl")), api(T("/status"))]);
+  $("a_x").value = src.x_handle || ""; $("a_fb").value = src.facebook_page || ""; $("a_li").value = src.linkedin_company || "";
+  $("a_key").value = "";
+  $("keyState").textContent = src.own_key ? "own key set" : "not set"; $("keyState").className = "pill" + (src.own_key ? " ok" : "");
+  $("removeKey").hidden = !src.own_key;
+  $("keyNote").textContent = src.own_key ? "This tenant's pulls use its own key (stored encrypted)."
+    : st.socialcrawl_platform_key ? "Pulls use the platform's shared key. Credits are counted against this tenant's plan." : "No platform key is configured: set this tenant's own key to pull.";
+  const s = st.schedule;
+  $("s_on").checked = s.enabled; $("s_int").value = s.interval_min; $("s_int").min = s.min_interval_min;
+  $("schedNote").textContent = `The ${st.plan} plan allows at most one pull every ${s.min_interval_min} minutes. Each pull usually costs 5–25 credits.`;
+  $("pullNow").hidden = !st.socialcrawl_ready;
+  $("schedState").innerHTML = [["Status", s.enabled ? '<span class="pill ok">On</span>' : '<span class="pill">Off</span>'],
+    ["Last run", fmt(s.last_run_at)], ["Result", esc(s.last_status || "–")], ["Next run", s.enabled ? fmt(s.next_run_at) : "–"],
+    ["Failures in a row", s.failures]].map(([k, v]) => `<tr><th style="width:180px">${k}</th><td>${v}</td></tr>`).join("");
+}
+async function saveAccounts(removeKey = false){
+  $("aErr").textContent = "";
+  const body = {x_handle: $("a_x").value, facebook_page: $("a_fb").value, linkedin_company: $("a_li").value};
+  if (removeKey) { if (!confirm("Remove this tenant's own SocialCrawl key?")) return; body.api_key = ""; }
+  else if ($("a_key").value.trim()) body.api_key = $("a_key").value.trim();
+  try { await post(T("/sources/socialcrawl"), body, "PUT"); toast("Accounts saved"); await loadAccounts(); }
+  catch(e) { $("aErr").textContent = e.message; }
+}
+async function saveSchedule(){
+  $("sErr").textContent = "";
+  try { await post(T("/schedule"), {enabled: $("s_on").checked, interval_min: +$("s_int").value}, "PUT"); toast("Schedule saved"); await loadAccounts(); }
+  catch(e) { $("sErr").textContent = e.message; }
+}
+async function pullNow(){
+  $("sErr").textContent = ""; $("pullNow").disabled = true;
+  try { const r = await post(T("/ingest/socialcrawl")); toast(`${r.queued} new posts queued (${r.credits} credits)`); }
+  catch(e) { $("sErr").textContent = e.message; }
+  finally { $("pullNow").disabled = false; }
+}
+
+// ---- Members ----
+async function loadMembers(){
+  const rows = await api(T("/members"));
+  $("mRows").innerHTML = rows.length ? rows.map(m => `<tr><td>${esc(m.email)}</td><td>${esc(m.name)}</td>
+    <td><select onchange="setRole('${m.id}', this.value)" aria-label="Role for ${esc(m.email)}">${["viewer","agent","admin"].map(r => `<option ${r===m.role?"selected":""}>${r}</option>`).join("")}</select></td>
+    <td><button class="btn danger" onclick="removeMember('${m.id}','${esc(m.email)}')">Remove</button></td></tr>`).join("")
+    : `<tr><td colspan="4" class="note">No members yet. Platform admins can open every tenant.</td></tr>`;
+}
+async function setRole(id, role){ try { await post(T(`/members/${id}`), {role}, "PUT"); toast("Role changed"); } catch(e) { toast(e.message, true); } loadMembers(); }
+async function removeMember(id, email){
+  if (!confirm(`Remove ${email} from ${profile.name}?`)) return;
+  try { await api(T(`/members/${id}`), {method: "DELETE"}); toast("Member removed"); } catch(e) { toast(e.message, true); }
+  loadMembers();
+}
+async function addMember(){
+  $("mErr").textContent = "";
+  const body = {email: $("m_email").value, role: $("m_role").value, name: $("m_name").value};
+  if ($("m_pw").value) body.password = $("m_pw").value;
+  try { await post(T("/members"), body); toast("Member added"); ["m_email","m_name","m_pw"].forEach(i => $(i).value = ""); loadMembers(); }
+  catch(e) { $("mErr").textContent = e.message; }
+}
+
+// ---- Plan & usage ----
+function meter(label, used, cap){
+  const pct = cap ? Math.min(100, Math.round(100 * used / cap)) : 0;
+  return `<div style="display:flex;justify-content:space-between;font-size:13px"><span>${label}</span>
+    <b>${used.toLocaleString()}${cap ? " / " + cap.toLocaleString() : " (no cap)"}</b></div>
+    <div class="meter" role="progressbar" aria-label="${label}" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><div class="${pct >= 90 ? "hot" : ""}" style="width:${pct}%"></div></div>`;
+}
+async function loadPlan(){
+  const b = await api(T("/billing"));
+  const uM = b.usage_month, uD = b.usage_today, c = b.caps;
+  const days = {};
+  b.by_day.forEach(r => { (days[r.day] ||= {})[r.metric] = r.amount; });
+  const maxCalls = Math.max(1, ...Object.values(days).map(d => d.claude_calls || 0));
+  const planOpts = Object.entries(platform.plans).map(([k, p]) =>
+    `<option value="${k}" ${k===b.plan_id?"selected":""}>${esc(p.label)} · $${p.price_usd_month}/mo (placeholder)</option>`).join("");
+  $("planBody").innerHTML = `
+    <div class="row" style="margin-top:0"><span class="pill ok">${esc(b.plan.label)} plan</span>
+      <span class="note">$${b.plan.price_usd_month}/month list price (placeholder, no payment provider connected)</span></div>
+    ${b.can_change_plan ? `<div class="row"><select id="planSel" style="max-width:320px">${planOpts}</select>
+      <button class="btn sec" onclick="changePlan()">Change plan</button></div>` : ""}
+    <h3 style="font-size:13px;margin:18px 0 6px">This month (UTC)</h3>
+    ${meter("Claude calls", uM.claude_calls || 0, c.claude_calls.month)}
+    ${meter("SocialCrawl credits", uM.socialcrawl_credits || 0, c.socialcrawl_credits.month)}
+    ${meter("Seats", b.seats_used, b.plan.seats)}
+    <h3 style="font-size:13px;margin:18px 0 6px">Today (UTC)</h3>
+    ${meter("Claude calls", uD.claude_calls || 0, c.claude_calls.day)}
+    ${meter("SocialCrawl credits", uD.socialcrawl_credits || 0, c.socialcrawl_credits.day)}
+    <div class="note">Claude tokens this month: ${(uM.claude_input_tokens || 0).toLocaleString()} in, ${(uM.claude_output_tokens || 0).toLocaleString()} out.
+      Scheduled pulls at most every ${b.plan.min_poll_minutes} minutes.</div>
+    <h3 style="font-size:13px;margin:18px 0 6px">Daily caps (0 = only the plan's monthly cap)</h3>
+    <div class="grid">
+      <div><label for="d_claude">Claude calls per day</label><input id="d_claude" type="number" min="0" value="${c.claude_calls.day}"></div>
+      <div><label for="d_sc">SocialCrawl credits per day</label><input id="d_sc" type="number" min="0" value="${c.socialcrawl_credits.day}"></div>
+    </div>
+    <div class="row"><button class="btn pri" onclick="saveCaps()">Save daily caps</button><span class="err" id="capErr"></span></div>
+    <h3 style="font-size:13px;margin:18px 0 6px">Last 30 days</h3>
+    ${Object.keys(days).length ? `<table><thead><tr><th>Day</th><th>Claude calls</th><th>SocialCrawl credits</th></tr></thead><tbody>
+      ${Object.entries(days).reverse().map(([d, v]) => `<tr><td>${d}</td><td><div style="display:flex;gap:8px;align-items:center">
+        <div class="meter" style="width:120px;margin:0"><div style="width:${Math.round(100*(v.claude_calls||0)/maxCalls)}%"></div></div>${v.claude_calls || 0}</div></td>
+        <td>${v.socialcrawl_credits || 0}</td></tr>`).join("")}</tbody></table>` : `<div class="note">No usage yet.</div>`}`;
+}
+async function saveCaps(){
+  $("capErr").textContent = "";
+  try { await post(T("/profile"), {daily_claude_calls_limit: +$("d_claude").value || 0, daily_socialcrawl_credits_limit: +$("d_sc").value || 0}, "PUT");
+        toast("Daily caps saved"); profile = await api(T("/profile")); loadPlan(); }
+  catch(e) { $("capErr").textContent = e.message; }
+}
+async function changePlan(){
+  try { await post(T("/plan"), {plan: $("planSel").value}, "PUT"); toast("Plan changed"); loadPlan(); }
+  catch(e) { toast(e.message, true); }
+}
+function auditCsvReady(){ const l = $("auditCsv"); l.href = T("/audit.csv"); l.hidden = false; }
+
+// ---- Audit ----
+async function loadAudit(){
+  const rows = await api(T("/audit"));
+  $("auditRows").innerHTML = rows.map(r => `<tr><td style="white-space:nowrap">${fmt(r.at)}</td><td>${esc(r.actor)}</td>
+    <td>${esc(r.action)}</td><td>${esc(r.detail)}</td></tr>`).join("") || `<tr><td colspan="4" class="note">Nothing yet.</td></tr>`;
+  if (typeof auditCsvReady === "function") auditCsvReady();
+}
+
+// ---- New tenant ----
+function fillNewTenant(){
+  $("n_ind").innerHTML = Object.entries(platform.industries).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("");
+  $("n_plan").innerHTML = Object.entries(platform.plans).map(([k, p]) => `<option value="${k}">${esc(p.label)}</option>`).join("");
+}
+async function createTenant(){
+  $("nErr").textContent = "";
+  try {
+    const t = await post("/api/tenants", {id: $("n_id").value.trim(), name: $("n_name").value.trim(), industry: $("n_ind").value, plan: $("n_plan").value});
+    toast(`${t.name} created`); await init(t.id, "brand");
+  } catch(e) { $("nErr").textContent = e.message; }
+}
+
+// ---- Account ----
+async function changePassword(){
+  $("pErr").textContent = "";
+  try { await post("/api/auth/password", {current_password: $("p_cur").value, new_password: $("p_new").value}); toast("Password changed"); $("p_cur").value = $("p_new").value = ""; }
+  catch(e) { $("pErr").textContent = e.message; }
+}
+
+async function init(wantTenant, wantTab){
+  [me, platform] = await Promise.all([api("/api/auth/me"), api("/api/status")]);
+  const list = await api("/api/tenants");
+  $("whoami").textContent = me.email;
+  $("tenantSel").innerHTML = list.map(t => `<option value="${esc(t.id)}">${esc(t.name)} · ${esc(t.role)}</option>`).join("");
+  $("tenantSel").hidden = !list.length;
+  if (me.is_superadmin) fillNewTenant();
+  const h = new URLSearchParams(location.hash.slice(1));
+  let want = wantTenant || h.get("t") || lsGet("tenant");
+  if (!list.some(t => t.id === want)) want = list[0]?.id;
+  tab = wantTab || h.get("tab") || "brand";
+  if (want) await switchTenant(want); else { tenant = null; showTab("account"); }
+}
+init().catch(e => { if (e.status !== 401) toast(e.message, true); });
+</script>
+</body>
+</html>

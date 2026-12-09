@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Demo Bank · Social Care Agent</title>
+<title>Social Care Agent</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Nastaliq+Urdu:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/common.css">
 <style>
   :root{
     --bg:#f4f6f9; --panel:#fff; --ink:#14213d; --muted:#667085; --line:#e4e7ec;
@@ -15,13 +16,19 @@
   *{box-sizing:border-box}
   body{margin:0;font-family:Inter,system-ui,sans-serif;background:var(--bg);color:var(--ink);font-size:14px}
   [dir=rtl], .ur{font-family:"Noto Nastaliq Urdu",Inter,serif;line-height:2.1}
-  header{display:flex;align-items:center;gap:14px;padding:12px 22px;background:var(--brand);color:#fff}
+  header{display:flex;align-items:center;gap:10px 14px;padding:12px 22px;background:var(--brand);color:#fff;flex-wrap:wrap}
+  header .btn{white-space:nowrap}
   .logo{width:34px;height:34px;border-radius:9px;background:#fff;color:var(--brand);display:grid;place-items:center;font-weight:700}
   header h1{font-size:17px;margin:0;font-weight:600}
   header .sub{opacity:.8;font-size:12px}
   header .sp{flex:1}
   .badge{padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(255,255,255,.18)}
   .badge.warn{background:#fde68a;color:#7c2d12}
+  .tenant{width:auto;font:inherit;font-weight:600;border:1px solid rgba(255,255,255,.5);border-radius:8px;padding:7px 10px;background:rgba(255,255,255,.12);color:#fff}
+  .tenant option{color:var(--ink)}
+  .who{font-size:12px;opacity:.9;display:flex;gap:10px;align-items:center}
+  .who a{color:#fff}
+  .ro{font-size:12px;padding:8px 10px;border-radius:8px;background:#f2f4f7;color:var(--muted)}
   button{font:inherit;border:0;border-radius:8px;padding:8px 14px;cursor:pointer;font-weight:600}
   .btn{background:#fff;color:var(--brand)} .btn.ghost{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.5)}
   .btn.pri{background:var(--brand);color:#fff} .btn.ok{background:var(--t0);color:#fff}
@@ -79,12 +86,16 @@
 </head>
 <body>
 <header>
-  <div class="logo">DB</div>
-  <div><h1>Demo Bank · Social Care Agent</h1><div class="sub">Agentic monitoring, triage, response &amp; escalation · MVP</div></div>
+  <div class="logo" id="logo">…</div>
+  <div><h1 id="brandTitle">Social Care Agent</h1><div class="sub">Agentic monitoring, triage, response &amp; escalation · multi-tenant MVP</div></div>
+  <select class="tenant" id="tenantSel" onchange="switchTenant(this.value)" title="Tenant"></select>
   <div class="sp"></div>
+  <span id="usage" class="badge" title="Usage for this tenant today (UTC)"></span>
   <span id="mode" class="badge">…</span>
-  <button class="btn" onclick="replay()">▶ Replay last 30 days</button>
-  <button class="btn ghost" onclick="resetAll()">Reset</button>
+  <button class="btn" id="pullBtn" style="display:none" onclick="pullReal()" title="Read-only: replies are drafted, never posted">⇣ Pull real posts</button>
+  <button class="btn" id="replayBtn" style="display:none" onclick="guarded(replay)">▶ Replay last 30 days</button>
+  <button class="btn ghost" id="resetBtn" style="display:none" onclick="guarded(resetAll)">Reset</button>
+  <span class="who"><span id="whoami"></span><a href="/settings" id="settingsLink">Settings</a><a href="#" onclick="signOut();return false">Sign out</a></span>
 </header>
 
 <section class="kpis">
@@ -101,7 +112,7 @@
   <section class="panel">
     <h2>Inbox</h2>
     <div class="filters" id="filters"></div>
-    <div id="list"><div class="empty">Click “Replay last 30 days” or simulate a post →</div></div>
+    <div id="list"><div class="empty">Loading…</div></div>
   </section>
 
   <section class="panel"><h2>Agent workspace</h2><div id="detail" class="detail"><div class="empty">Select a post to see what the agents did.</div></div></section>
@@ -111,12 +122,13 @@
     <div class="side sim">
       <p class="note">Type a post as a customer (English, اردو or Roman Urdu). It goes through the same pipeline.</p>
       <div class="ex" id="examples"></div>
-      <textarea id="simText" placeholder="e.g. @DemoBank my card is not working abroad"></textarea>
+      <textarea id="simText"></textarea>
       <div class="row">
         <input id="simAuthor" value="@live_demo" style="flex:1;padding:7px 9px;border:1px solid var(--line);border-radius:8px;font:inherit">
         <input id="simFollowers" type="number" value="150" title="followers" style="width:90px;padding:7px 9px;border:1px solid var(--line);border-radius:8px;font:inherit">
       </div>
-      <button class="btn pri" style="width:100%" onclick="simulate()">Send post</button>
+      <button class="btn pri" id="simBtn" style="width:100%" onclick="guarded(simulate)">Send post</button>
+      <div class="ro" id="simRo" style="display:none">Viewers can read the inbox but not send test posts or act on posts.</div>
     </div>
     <h2>Insights</h2>
     <div class="side" id="insights"></div>
@@ -125,27 +137,32 @@
   </section>
 </main>
 
+<script src="/static/common.js"></script>
 <script>
-const PLAT = {x:"𝕏 X", facebook:"Facebook", instagram:"Instagram", google_review:"Google review", app_store:"App Store"};
+const PLAT = {x:"𝕏 X", facebook:"Facebook", instagram:"Instagram", linkedin:"LinkedIn", google_review:"Google review", app_store:"App Store"};
 const STATUS = {processing:"Processing", auto_sent:"Auto-replied", sent:"Sent", awaiting_approval:"Needs approval",
   escalated:"Escalated", needs_human:"Needs human", ignored:"Ignored", dismissed:"Dismissed"};
-const EXAMPLES = [
-  ["FAQ", "@DemoBank Saturday ko Clifton branch kitne baje tak khuli hoti hai?"],
-  ["PII", "@DemoBank my card 4111 1111 1111 1111 is blocked, CNIC 35202-1234567-1 please fix"],
-  ["Urdu", "میرا ڈیبٹ کارڈ گم ہو گیا ہے، فوری بلاک کیسے کروں؟"],
-  ["Angry", "@DemoBank 4th time calling your helpline, my salary is stuck for 5 days. Worst bank ever!"],
-  ["Fraud", "Someone took 80,000 from my account via a fake Demo Bank WhatsApp call. I am a widow, please help"],
-];
-let items = [], sel = null, filter = "all", editing = {};
+let EXAMPLES = [], tenant = null, profile = null, tstatus = {};
+let items = [], sel = null, filter = "all", editing = {}, lastSig = "";
 
-const $ = id => document.getElementById(id);
-const esc = s => (s ?? "").toString().replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const ago = t => { const s = Math.round(Date.now()/1000 - t); return s < 60 ? s+"s ago" : Math.round(s/60)+"m ago"; };
-const api = (p, o={}) => fetch(p, {headers:{"Content-Type":"application/json"}, ...o}).then(r => r.json());
+const ago = t => { const s = Math.round(Date.now()/1000 - t); return s < 60 ? s+"s ago" : s < 3600 ? Math.round(s/60)+"m ago" : Math.round(s/3600)+"h ago"; };
+const can = need => ({viewer:1, agent:2, admin:3}[profile?.my_role] || 0) >= ({viewer:1, agent:2, admin:3}[need]);
+const T = p => `/api/t/${encodeURIComponent(tenant)}${p}`;
+const emptyMsg = () => tstatus.has_replay ? "Click “Replay last 30 days” or simulate a post →"
+  : tstatus.socialcrawl_ready ? "Click “Pull real posts” or simulate a post →" : "Simulate a post →";
 
 async function refresh(){
-  const [list, ins, tix] = await Promise.all([api("/api/items"), api("/api/insights"), api("/api/tickets")]);
-  items = list; renderList(); renderInsights(ins); renderTickets(tix);
+  if (!tenant) return;
+  const t = tenant;
+  let list, ins, tix, st;
+  try {
+    [list, ins, tix, st] = await Promise.all([api(T("/items")), api(T("/insights")), api(T("/tickets")), api(T("/status"))]);
+  } catch(e) { return; }  // server restarting or signed out (api() redirects on 401)
+  if (t !== tenant) return;  // switched tenant while loading
+  tstatus = st; renderUsage(st); renderInsights(ins); renderTickets(tix);
+  const sig = JSON.stringify(list);
+  if (sig === lastSig) return;  // nothing changed: keep the DOM (and any focus or selection) as it is
+  lastSig = sig; items = list; renderList();
   if (sel && !editing[sel]) renderDetail();
 }
 
@@ -157,7 +174,7 @@ function renderList(){
   $("filters").innerHTML = ["all","T0","T1","T2","T3","IGNORE"].map(f =>
     `<span class="chip ${filter===f?"on":""}" onclick="filter='${f}';renderList()">${f==="all"?"All":f} ${counts[f]||0}</span>`).join("");
   const shown = items.filter(i => filter==="all" || tierOf(i)===filter);
-  if (!shown.length){ $("list").innerHTML = `<div class="empty">${items.length?"Nothing in this filter.":"Click “Replay last 30 days” or simulate a post →"}</div>`; return; }
+  if (!shown.length){ $("list").innerHTML = `<div class="empty">${items.length?"Nothing in this filter.":emptyMsg()}</div>`; return; }
   $("list").innerHTML = shown.map(i => {
     const t = tierOf(i);
     return `<div class="item ${sel===i.id?"sel":""}" onclick="select('${i.id}')">
@@ -174,6 +191,7 @@ function renderDetail(){
   const i = items.find(x => x.id === sel); if (!i) return;
   const r = i.result, tr = r?.triage, d = r?.draft, c = r?.compliance;
   let h = `<div class="post"><div class="meta">${PLAT[i.platform]||i.platform} · <b>${esc(i.author)}</b> · ${i.followers.toLocaleString()} followers ${i.live?"· 🔴 LIVE":""}
+    ${i.source==="socialcrawl"?`· real post (read-only)${/^https?:\/\//.test(i.source_url||"")?` · <a href="${esc(i.source_url)}" target="_blank" rel="noopener">open</a>`:""}`:""}
     ${i.hidden?'<span class="hidden-flag"> · post hidden</span>':""}</div><div dir="auto">${esc(i.text)}</div></div>`;
   if (i.status === "processing") h += `<p class="note"><span class="spin"></span> Agents working…</p>`;
   if (i.error) h += `<div class="guard fail sec">⚠ ${esc(i.error)}</div>`;
@@ -188,7 +206,7 @@ function renderDetail(){
   }
   if (d){
     if (d.escalation_brief) h += `<div class="sec"><h3>Brief for human handler</h3><div class="brief">${esc(d.escalation_brief)}</div></div>`;
-    const canEdit = ["awaiting_approval","escalated","needs_human"].includes(i.status);
+    const canEdit = can("agent") && ["awaiting_approval","escalated","needs_human"].includes(i.status);
     const label = i.status==="auto_sent"||i.status==="sent" ? "Public reply (sent)" : canEdit ? "Suggested public reply — edit &amp; approve" : "Public reply";
     h += `<div class="sec"><h3>${label}</h3>`;
     if (canEdit) h += `<textarea id="replyBox" dir="auto" oninput="editing['${i.id}']=true">${esc(i.sent_reply ?? r.final_reply)}</textarea>`;
@@ -200,9 +218,9 @@ function renderDetail(){
     const acts = [d.hide_original_post?"Hide original post":null, i.ticket?`Ticket ${i.ticket}`:null].filter(Boolean);
     if (acts.length) h += `<div class="row">${acts.map(a=>`<span class="tag green">✔ ${a}</span>`).join("")}</div>`;
     if (d.kb_facts_used?.length) h += `<div class="sec"><h3>Grounded on (knowledge base)</h3><div class="note">${d.kb_facts_used.map(esc).join("<br>")}</div></div>`;
-    if (canEdit) h += `<div class="actions"><button class="btn ok" onclick="approve('${i.id}')">✓ Approve &amp; send</button>
-      ${i.status!=="escalated"?`<button class="btn warn" onclick="act('${i.id}','escalate')">Escalate</button>`:""}
-      <button class="btn sec" onclick="act('${i.id}','dismiss')">Dismiss</button></div>`;
+    if (canEdit) h += `<div class="actions"><button class="btn ok" onclick="guarded(()=>approve('${i.id}'))">✓ Approve &amp; send</button>
+      ${i.status!=="escalated"?`<button class="btn warn" onclick="guarded(()=>act('${i.id}','escalate'))">Escalate</button>`:""}
+      <button class="btn sec" onclick="guarded(()=>act('${i.id}','dismiss'))">Dismiss</button></div>`;
   }
   if (i.trace.length) h += `<div class="sec"><h3>Agent trace (audit log)</h3><div class="trace">${i.trace.map(t=>`<div><b>+${t.t.toFixed(1)}s ${t.step}</b>${esc(t.detail)}</div>`).join("")}</div></div>`;
   $("detail").innerHTML = h;
@@ -227,32 +245,90 @@ function renderInsights(s){
     ${s.risk_flags.length?`<h3 class="note">Risk flags</h3>${bars(s.risk_flags.map(([k,v])=>[k.replaceAll("_"," "),v]), s.processed)}`:""}
     <h3 class="note">Languages</h3>${bars(Object.entries(s.languages).map(([k,v])=>[k.replace("_"," "),v]), s.processed)}`;
 }
+function renderUsage(st){
+  const u = st.usage_today || {};
+  $("usage").textContent = `Today: ${u.claude_calls||0} Claude calls · ${u.socialcrawl_credits||0} SocialCrawl credits`;
+}
 function renderTickets(t){
-  if (!t.length) return;
+  if (!t.length){ $("tickets").innerHTML = '<div class="note">No tickets yet.</div>'; return; }
   $("tickets").innerHTML = t.slice(0,15).map(x=>`<div class="ticket"><b>${x.id}</b><span class="tier ${x.tier}">${x.tier}</span>
     <span style="flex:1">${esc(x.title)}</span><span class="note">${x.priority}</span></div>`).join("");
 }
 
-async function replay(){ await api("/api/replay", {method:"POST"}); refresh(); }
-async function resetAll(){ await api("/api/reset", {method:"POST"}); sel=null; editing={}; $("detail").innerHTML='<div class="empty">Select a post to see what the agents did.</div>'; refresh(); }
+async function replay(){ await api(T("/replay"), {method:"POST"}); refresh(); }
+async function pullReal(){
+  const b = $("pullBtn"); b.disabled = true; b.textContent = "Pulling…";
+  try {
+    const r = await post(T("/ingest/socialcrawl"));
+    toast(`${r.queued} new real posts queued (${r.credits} SocialCrawl credits). ${(r.notes||[]).join("; ")}`);
+  } catch(e) { toast("Pull failed: " + e.message, true); }
+  finally { b.disabled = false; b.textContent = "⇣ Pull real posts"; refresh(); }
+}
+async function resetAll(){ if (!confirm(`Clear ${profile?.name||"this tenant"}'s inbox and tickets?`)) return; await api(T("/reset"), {method:"POST"}); sel=null; editing={}; $("detail").innerHTML='<div class="empty">Select a post to see what the agents did.</div>'; refresh(); }
 async function simulate(){
   const text = $("simText").value.trim(); if (!text) return;
-  const r = await api("/api/simulate", {method:"POST", body: JSON.stringify({text, author: $("simAuthor").value, followers: +$("simFollowers").value||0})});
+  const r = await api(T("/simulate"), {method:"POST", body: JSON.stringify({text, author: $("simAuthor").value, followers: +$("simFollowers").value||0})});
   $("simText").value = ""; sel = r.id; await refresh();
 }
+async function guarded(fn){ try { await fn(); } catch(e) { toast(e.message, true); } }
 async function approve(id){
   const box = $("replyBox");
-  await api(`/api/items/${id}/approve`, {method:"POST", body: JSON.stringify({reply: box ? box.value : null})});
+  await api(T(`/items/${id}/approve`), {method:"POST", body: JSON.stringify({reply: box ? box.value : null})});
   delete editing[id]; refresh();
 }
-async function act(id, a){ await api(`/api/items/${id}/${a}`, {method:"POST"}); delete editing[id]; refresh(); }
+async function act(id, a){ await api(T(`/items/${id}/${a}`), {method:"POST"}); delete editing[id]; refresh(); }
 
-$("examples").innerHTML = EXAMPLES.map((e,k)=>`<span onclick="$('simText').value=EXAMPLES[${k}][1]">${e[0]}</span>`).join("");
-api("/api/status").then(s => {
-  $("mode").textContent = s.mock_mode ? "OFFLINE MOCK (no Claude)" : `Claude · ${s.model}` + (s.meta_live ? " · FB live" : "");
-  if (s.mock_mode) $("mode").classList.add("warn");
+let platform = {};
+async function switchTenant(id){
+  tenant = id; sel = null; editing = {}; items = []; filter = "all"; lastSig = "";
+  lsSet("tenant", id);
+  history.replaceState(null, "", "#t=" + encodeURIComponent(id));
+  $("settingsLink").href = "/settings#t=" + encodeURIComponent(id);
+  $("tenantSel").value = id;
+  $("detail").innerHTML = '<div class="empty">Select a post to see what the agents did.</div>';
+  $("list").innerHTML = '<div class="empty">Loading…</div>';
+  const [p, st] = await Promise.all([api(T("/profile")), api(T("/status"))]);
+  if (id !== tenant) return;
+  profile = p; tstatus = st;
+  document.documentElement.style.setProperty("--brand", p.color);
+  document.documentElement.style.setProperty("--brand2", p.color);
+  $("logo").textContent = p.short_name || p.name.slice(0,2).toUpperCase();
+  $("brandTitle").textContent = `${p.name} · Social Care Agent`;
+  document.title = `${p.name} · Social Care Agent`;
+  EXAMPLES = p.examples || [];
+  $("examples").innerHTML = EXAMPLES.map((e,k)=>`<span onclick="$('simText').value=EXAMPLES[${k}][1]">${esc(e[0])}</span>`).join("");
+  $("simText").placeholder = p.placeholder || "Type a customer post";
+  $("replayBtn").style.display = st.has_replay && can("agent") ? "" : "none";
+  $("resetBtn").style.display = can("admin") ? "" : "none";
+  $("simBtn").style.display = can("agent") ? "" : "none";
+  $("simRo").style.display = can("agent") ? "none" : "";
+  const src = st.socialcrawl_sources || {};
+  $("pullBtn").style.display = st.socialcrawl_ready && can("agent") ? "" : "none";
+  $("pullBtn").title = "Read-only via SocialCrawl: " + Object.entries(src).map(([k,v])=>`${k}: ${v}`).join(", ") + ". Replies are drafted, never posted.";
+  $("mode").textContent = platform.mock_mode ? "OFFLINE MOCK (no Claude)" : `Claude · ${platform.model}` + (st.meta_live ? " · FB live" : "");
+  refresh();
+}
+
+(async () => {
+  const [st, list, me] = await Promise.all([api("/api/status"), api("/api/tenants"), api("/api/auth/me")]);
+  platform = st;
+  $("whoami").textContent = me.email;
+  if (!list.length){ $("list").innerHTML = '<div class="empty">You are not a member of any tenant yet. Ask an admin to add you.</div>'; return; }
+  if (st.mock_mode) $("mode").classList.add("warn");
+  $("tenantSel").innerHTML = list.map(t => `<option value="${esc(t.id)}">${esc(t.name)} · ${esc(t.role)}</option>`).join("");
+  let want = (location.hash.match(/t=([^&]+)/) || [])[1];
+  if (want) want = decodeURIComponent(want);
+  if (!want) want = lsGet("tenant");
+  if (!list.some(t => t.id === want)) want = list[0]?.id;
+  if (want) await switchTenant(want);
+  $("settingsLink").href = "/settings#t=" + encodeURIComponent(tenant || "");
+})();
+window.addEventListener("hashchange", () => {
+  const id = decodeURIComponent((location.hash.match(/t=([^&]+)/) || [])[1] || "");
+  if (id && id !== tenant && [...$("tenantSel").options].some(o => o.value === id)) switchTenant(id);
 });
-refresh(); setInterval(refresh, 1500);
+setInterval(refresh, 1500);
+
 </script>
 </body>
 </html>

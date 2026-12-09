@@ -1,0 +1,16 @@
+# Runs the app with its SQLite database on a named volume.
+# Put secrets in .env (see .env.example): ANTHROPIC_API_KEY, APP_SECRET_KEY, ADMIN_EMAIL, ADMIN_PASSWORD, ...
+# Behind HTTPS, also set COOKIE_SECURE=1.
+services:
+  app:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_PATH: /data/app.db   # keep the database (and generated secret key) on the volume
+    ports:
+      - "8000:8000"
+    volumes:
+      - app-data:/data
+    restart: unless-stopped
+volumes:
+  app-data:

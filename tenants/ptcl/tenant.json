@@ -1,0 +1,24 @@
+{
+  "id": "ptcl",
+  "name": "PTCL",
+  "short_name": "PT",
+  "industry": "telecom",
+  "description": "PTCL (Pakistan Telecommunication Company Limited) provides landline, broadband and Flash Fiber internet services in Pakistan. This profile is an unofficial starter for a demo and has not been reviewed by PTCL.",
+  "languages": "English, Urdu (Nastaliq script) and Roman Urdu, often mixed",
+  "sign_off": "- Team PTCL",
+  "sign_off_urdu": "- ٹیم پی ٹی سی ایل",
+  "color": "#1b4f9c",
+  "ticket_prefix": "PT",
+  "high_reach_followers": 20000,
+  "placeholder": "e.g. My internet has been down since yesterday, please help",
+  "examples": [
+    ["Outage", "My PTCL internet has been down for 2 days in Gulshan, Karachi. Complaint number given but nothing happened."],
+    ["Coverage", "When will Flash Fiber reach Awan Town, Lahore?"],
+    ["Refund", "I paid for a new connection but now they say no capacity. Refund my money! @PTA"],
+    ["Scam", "Someone called from a WhatsApp number saying they are PTCL and asked me to pay 5,000 for my new connection. Is this real?"],
+    ["Praise", "Shukriya PTCL team, technician ne aaj hi line theek kar di"]
+  ],
+  "sources": {
+    "socialcrawl": {"linkedin_company": "2879538"}
+  }
+}

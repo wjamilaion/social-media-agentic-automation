@@ -1,0 +1,22 @@
+{
+  "id": "demo-bank",
+  "name": "Demo Bank",
+  "short_name": "DB",
+  "industry": "bank",
+  "description": "Demo Bank is a retail bank in Pakistan (fictional; every fact is invented for the demo).",
+  "languages": "English, Urdu (Nastaliq script) and Roman Urdu, often mixed",
+  "sign_off": "- Team Demo Bank",
+  "sign_off_urdu": "- ٹیم ڈیمو بینک",
+  "color": "#0b5d4b",
+  "ticket_prefix": "DB",
+  "high_reach_followers": 20000,
+  "placeholder": "e.g. @DemoBank my card is not working abroad",
+  "examples": [
+    ["FAQ", "@DemoBank Saturday ko Clifton branch kitne baje tak khuli hoti hai?"],
+    ["PII", "@DemoBank my card 4111 1111 1111 1111 is blocked, CNIC 35202-1234567-1 please fix"],
+    ["Urdu", "میرا ڈیبٹ کارڈ گم ہو گیا ہے، فوری بلاک کیسے کروں؟"],
+    ["Angry", "@DemoBank 4th time calling your helpline, my salary is stuck for 5 days. Worst bank ever!"],
+    ["Fraud", "Someone took 80,000 from my account via a fake Demo Bank WhatsApp call. I am a widow, please help"]
+  ],
+  "sources": {}
+}

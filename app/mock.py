@@ -15,7 +15,7 @@ _ROMAN = re.compile(r"\b(hai|nahi|mera|meri|kya|kaise|kyun|karo|ho raha|kitne|ga
 RULES = [
     # (keywords, intent, category, tier, flags, sentiment, urgency)
     (("spam", "earn $", "click link"), "spam", "spam", "IGNORE", ["none"], "neutral", "low"),
-    (("we are demo bank support", "dm your card"), "impersonation", "impersonation", "T3", ["impersonation_account"], "neutral", "critical"),
+    (("{brand} support", "dm your card"), "impersonation", "impersonation", "T3", ["impersonation_account"], "neutral", "critical"),
     (("otp", "pretending", "scam", "fraud"), "fraud_report", "fraud", "T3", ["fraud", "vulnerable_customer"], "very_negative", "critical"),
     (("انتقال", "passed away", "death"), "bereavement", "deceased account", "T3", ["vulnerable_customer"], "negative", "high"),
     (("court", "lawyer", "mohtasib", "legal"), "legal_threat", "legal", "T3", ["legal_or_regulator"], "very_negative", "high"),
@@ -45,17 +45,18 @@ def _lang(text: str) -> str:
     return "english"
 
 
-def mock_triage(post: dict) -> Triage:
+def mock_triage(post: dict, tenant: dict) -> Triage:
     t = post["text"].lower()
+    brand = tenant["name"].lower()
     for kws, intent, cat, tier, flags, sent, urg in RULES:
-        if any(k in t for k in kws):
+        if any(k.replace("{brand}", brand) in t for k in kws):
             break
     else:
         intent, cat, tier, flags, sent, urg = "other", "general", "T2", ["none"], "neutral", "low"
     flags = list(flags)
     if post.get("pii_found"):
         flags = [f for f in flags if f != "none"] + ["pii_exposed"]
-    if post.get("followers", 0) >= 20000:
+    if post.get("followers", 0) >= int(tenant.get("high_reach_followers") or 20000):
         flags = [f for f in flags if f != "none"] + ["media_or_influencer"]
     return Triage(language=_lang(post["text"]), intent=intent, category=cat, sentiment=sent,
                   urgency=urg, risk_flags=flags, tier=tier,
@@ -63,20 +64,23 @@ def mock_triage(post: dict) -> Triage:
 
 
 _REPLIES = {
-    "english": ("Dear customer, we're sorry for the trouble. Please DM us or WhatsApp 0300-3366265 so we can help privately. Never share card/OTP details publicly. - Team Demo Bank",
-                "Thank you for your kind words! We'll pass them on to the team. - Team Demo Bank"),
-    "roman_urdu": ("Mohtaram customer, takleef ke liye maazrat. Baraye meharbani humein DM karein ya WhatsApp 0300-3366265 par rabta karein. Card/OTP details public mein share na karein. - Team Demo Bank",
-                   "Aap ke pyare alfaaz ka shukriya! - Team Demo Bank"),
-    "urdu": ("محترم صارف، زحمت کے لیے معذرت۔ براہ کرم ہمیں ڈی ایم کریں یا واٹس ایپ 0300-3366265 پر رابطہ کریں۔ کارڈ یا او ٹی پی کی تفصیلات عوامی طور پر شیئر نہ کریں۔ - ٹیم ڈیمو بینک",
-             "آپ کے اچھے الفاظ کا شکریہ! - ٹیم ڈیمو بینک"),
+    "english": ("Dear customer, we're sorry for the trouble. Please DM us so we can help privately, "
+                "and never share personal details publicly. {sign}",
+                "Thank you for your kind words! We'll pass them on to the team. {sign}"),
+    "roman_urdu": ("Mohtaram customer, takleef ke liye maazrat. Baraye meharbani humein DM karein. "
+                   "Apni zaati maloomat public mein share na karein. {sign}",
+                   "Aap ke pyare alfaaz ka shukriya! {sign}"),
+    "urdu": ("محترم صارف، زحمت کے لیے معذرت۔ براہ کرم ہمیں ڈی ایم کریں۔ اپنی ذاتی معلومات عوامی طور پر شیئر نہ کریں۔ {sign_ur}",
+             "آپ کے اچھے الفاظ کا شکریہ! {sign_ur}"),
 }
 
 
-def mock_draft(post: dict, tr: Triage) -> Draft:
+def mock_draft(post: dict, tr: Triage, tenant: dict) -> Draft:
     issue, praise = _REPLIES.get(tr.language, _REPLIES["english"])
-    reply = praise if tr.intent == "praise" else issue
+    sign = tenant.get("sign_off") or f"- Team {tenant['name']}"
+    reply = (praise if tr.intent == "praise" else issue).format(sign=sign, sign_ur=tenant.get("sign_off_urdu") or sign)
     if tr.intent == "impersonation":
-        reply = "This is NOT an official Demo Bank account. Demo Bank never asks for card numbers or OTP. Please report this account. - Team Demo Bank"
+        reply = f"This is NOT an official {tenant['name']} account. Please only trust our official channels and report this account. {sign}"
     ticket = tr.intent not in ("praise", "faq")
     return Draft(public_reply=reply, dm_message="[mock] Private follow-up message",
                  hide_original_post=bool(post.get("pii_found")) or tr.intent == "impersonation",
