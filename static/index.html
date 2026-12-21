@@ -142,6 +142,10 @@
 const PLAT = {x:"𝕏 X", facebook:"Facebook", instagram:"Instagram", linkedin:"LinkedIn", google_review:"Google review", app_store:"App Store"};
 const STATUS = {processing:"Processing", auto_sent:"Auto-replied", sent:"Sent", awaiting_approval:"Needs approval",
   escalated:"Escalated", needs_human:"Needs human", ignored:"Ignored", dismissed:"Dismissed"};
+// Read-only sources (SocialCrawl) never post anything, so say "drafted" instead of "replied" / "sent".
+const STATUS_READONLY = {auto_sent:"Reply drafted", sent:"Approved (not posted)"};
+const readOnly = i => i.source === "socialcrawl";
+const statusLabel = i => (readOnly(i) && STATUS_READONLY[i.status]) || STATUS[i.status] || i.status;
 let EXAMPLES = [], tenant = null, profile = null, tstatus = {};
 let items = [], sel = null, filter = "all", editing = {}, lastSig = "";
 
@@ -180,7 +184,7 @@ function renderList(){
     return `<div class="item ${sel===i.id?"sel":""}" onclick="select('${i.id}')">
       <div class="top"><span class="pf">${PLAT[i.platform]||i.platform}</span>· ${esc(i.author)} · ${ago(i.received_at)}
         <span style="flex:1"></span>${t?`<span class="tier ${t}">${t}</span>`:""}
-        <span class="st ${i.status}">${i.status==="processing"?'<span class="spin"></span> ':""}${STATUS[i.status]||i.status}</span></div>
+        <span class="st ${i.status}">${i.status==="processing"?'<span class="spin"></span> ':""}${statusLabel(i)}</span></div>
       <div class="txt" dir="auto">${esc(i.text)}</div></div>`;
   }).join("");
 }
@@ -207,7 +211,10 @@ function renderDetail(){
   if (d){
     if (d.escalation_brief) h += `<div class="sec"><h3>Brief for human handler</h3><div class="brief">${esc(d.escalation_brief)}</div></div>`;
     const canEdit = can("agent") && ["awaiting_approval","escalated","needs_human"].includes(i.status);
-    const label = i.status==="auto_sent"||i.status==="sent" ? "Public reply (sent)" : canEdit ? "Suggested public reply — edit &amp; approve" : "Public reply";
+    const done = i.status==="auto_sent"||i.status==="sent";
+    const label = readOnly(i)
+      ? (done ? "Reply draft (not posted: read-only source, post it on the platform yourself)" : canEdit ? "Suggested reply draft — edit &amp; approve (will not be posted)" : "Reply draft (not posted)")
+      : (done ? "Public reply (sent)" : canEdit ? "Suggested public reply — edit &amp; approve" : "Public reply");
     h += `<div class="sec"><h3>${label}</h3>`;
     if (canEdit) h += `<textarea id="replyBox" dir="auto" oninput="editing['${i.id}']=true">${esc(i.sent_reply ?? r.final_reply)}</textarea>`;
     else h += r.final_reply || i.sent_reply ? `<div class="reply" dir="auto">${esc(i.sent_reply ?? r.final_reply)}</div>` : `<div class="note">No public reply.</div>`;
@@ -215,10 +222,10 @@ function renderDetail(){
     if (c) h += `<div class="sec"><h3>Compliance guard</h3><div class="guard ${c.verdict}">${c.verdict==="pass"?"✅ Passed all public-reply rules":"❌ Blocked: "+esc(c.issues.join("; "))}
       ${c.verdict==="fail"&&c.revised_public_reply?`<div class="note" style="margin-top:6px">Original draft: <span dir="auto">${esc(d.public_reply)}</span></div>`:""}</div></div>`;
     if (d.dm_message) h += `<div class="sec"><h3>Private follow-up (DM / WhatsApp)</h3><div class="reply" dir="auto" style="background:#eff6ff;border-color:#bfdbfe">${esc(d.dm_message)}</div></div>`;
-    const acts = [d.hide_original_post?"Hide original post":null, i.ticket?`Ticket ${i.ticket}`:null].filter(Boolean);
+    const acts = [d.hide_original_post?(readOnly(i)?"Hide original post (do it on the platform)":"Hide original post"):null, i.ticket?`Ticket ${i.ticket}`:null].filter(Boolean);
     if (acts.length) h += `<div class="row">${acts.map(a=>`<span class="tag green">✔ ${a}</span>`).join("")}</div>`;
     if (d.kb_facts_used?.length) h += `<div class="sec"><h3>Grounded on (knowledge base)</h3><div class="note">${d.kb_facts_used.map(esc).join("<br>")}</div></div>`;
-    if (canEdit) h += `<div class="actions"><button class="btn ok" onclick="guarded(()=>approve('${i.id}'))">✓ Approve &amp; send</button>
+    if (canEdit) h += `<div class="actions"><button class="btn ok" onclick="guarded(()=>approve('${i.id}'))">${readOnly(i)?"✓ Approve draft":"✓ Approve &amp; send"}</button>
       ${i.status!=="escalated"?`<button class="btn warn" onclick="guarded(()=>act('${i.id}','escalate'))">Escalate</button>`:""}
       <button class="btn sec" onclick="guarded(()=>act('${i.id}','dismiss'))">Dismiss</button></div>`;
   }
